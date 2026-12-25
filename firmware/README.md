@@ -23,6 +23,7 @@
 |------|------|
 | `api.cols` / `api.rows` | 文字欄列數（40 / 15） |
 | `api.sw` / `api.sh` | 像素尺寸（320 / 240） |
+| `api.fb` | 整張畫面的像素緩衝（`Uint8Array`，長度 `sw*sh`，索引 `y*sw+x`，值為顏色 0-7）。直接寫入可做高解析繪圖。 |
 | `api.setColor(c)` | 設定終端顏色 0-7 |
 | `api.cls()` | 清除終端文字緩衝 |
 | `api.print(s)` / `api.println(s)` | 輸出文字（`println` 會換行，自動折行） |
@@ -43,3 +44,21 @@
 - `colorbars.fw.js` — 8 色條測試圖 + 掃描光棒。
 - `typewriter.fw.js` — 終端打字機（含 Shift/Caps 大小寫、Backspace、Enter）。
 - `bounce.fw.js` — 彈跳動畫，按鍵換色。
+- `ddfighter.fw.js` — **DDFIGHTER 1**（雙截龍對決）格鬥遊戲原生移植版（見下方）。
+
+## DDFIGHTER 1（`ddfighter.fw.js`）
+
+將 YuLiangSun 的 NES 遊戲 **DDFIGHTER1**（GPL-3.0）**原生移植**到本硬體——不是模擬器疊模擬器，
+而是把原作的 CHR 圖像、nametable、metasprite 與 6502 遊戲邏輯改寫為 JavaScript，
+直接寫入 `api.fb` 以 320×240 / 8 色繪製。
+
+- 4 名角色（BILLY / JIMMY / WILLIAMS / ROWPER）× 4 張場地，3 種模式（1P vs CPU / 1P vs 2P / CPU vs CPU）。
+- 完整招式：輕拳、重拳、下段、刺拳、掃腿、氣功波、突進、摔技、跳躍攻擊、氣滿大絕；
+  上/下段防禦、格擋、擊倒、氣條、KO、回合與勝場判定。
+
+操作（PS/2 鍵盤）：
+
+| 玩家 | 方向 | A | B | START | SELECT |
+|------|------|---|---|-------|--------|
+| 1P | 方向鍵 | `Z` | `X` | `Enter` | `Shift` |
+| 2P | `W A S D` | `U` | `O` | `P` | `H` |

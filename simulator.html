@@ -511,6 +511,7 @@ var FS=(function(){
 function FwAPI(sys){
   this.sys=sys; this.vga=sys.vga;
   this.cols=COLS; this.rows=ROWS; this.sw=SW; this.sh=SH;
+  this.fb=sys.vga.buf;               /* 直接存取 320x240 8 色 framebuffer */
   this.color=7; this.lines=[]; this._line="";
   this.onReset=null; this.onKey=null; this.onFrame=null; this.error=null;
 }
@@ -632,7 +633,7 @@ Decoder.prototype.rxByteReceived=function(byte){
 /* =========================================================================
    7. 系統整合
    ========================================================================= */
-var EXAMPLE_FW = ["hello.fw.js","colorbars.fw.js","typewriter.fw.js","bounce.fw.js"];
+var EXAMPLE_FW = ["hello.fw.js","colorbars.fw.js","typewriter.fw.js","bounce.fw.js","ddfighter.fw.js"];
 
 function System(){
   var self=this;

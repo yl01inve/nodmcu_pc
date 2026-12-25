@@ -18,7 +18,9 @@
   CLK 下降緣取樣）逐位元送進 ESP8266，走 CLK=GPIO0 / DATA=GPIO2。可用滑鼠或電腦鍵盤輸入。
 - **狀態面板**：即時顯示腳位準位、PS/2 匯流排 CLK/DATA、RX 狀態、最後掃描碼。
 - **韌體上傳 / 燒錄**：可拖放或選擇 `.js` 韌體即時燒錄到模擬的 ESP8266 並接管畫面；
-  內建範例見 [`firmware/`](firmware/)（`hello` / `colorbars` / `typewriter` / `bounce`）。
+  內建範例見 [`firmware/`](firmware/)（`hello` / `colorbars` / `typewriter` / `bounce` / **`ddfighter`**）。
+- **DDFIGHTER 1**：格鬥遊戲（雙截龍對決）**原生移植**版——把 NES 原作的 CHR／nametable／metasprite
+  與遊戲邏輯改成 JS 直寫 `api.fb`，非模擬器疊模擬器。詳見 [`firmware/README.md`](firmware/README.md)。
 
 驗證截圖見 [`screenshots/`](screenshots/)（Playwright 逐項上傳韌體確認功能正常）。
 
