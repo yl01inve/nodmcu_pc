@@ -6,12 +6,14 @@ CFLAGS="-Os -mlongcalls -mtext-section-literals -ffreestanding -nostdlib -Wall"
 
 build() { # <name> <sources...>
   local name=$1; shift
-  xtensa-lx106-elf-gcc $CFLAGS -T linker.ld -o "$name.elf" src/start.S "$@"
+  xtensa-lx106-elf-gcc $CFLAGS -T linker.ld -o "$name.elf" start.S "$@"
   xtensa-lx106-elf-objcopy -O binary --only-section=.text --only-section=.data "$name.elf" "$name.bin"
-  python3 tools/elf2image.py "$name.elf" "$name.img" >/dev/null
+  python3 elf2image.py "$name.elf" "$name.img" >/dev/null
+  cp "$name.img" ../
+  rm -f "$name.elf" "$name.bin" "$name.img"
 }
 
-build bios src/bios.c src/font.c
-build bars src/bars.c
-xtensa-lx106-elf-size bios.elf bars.elf
-echo "built bios.img ($(stat -c%s bios.img) B) + bars.img ($(stat -c%s bars.img) B)"
+build bios bios.c font.c
+build bars bars.c
+build ddfighter ddfighter.c
+echo "built bios.img + bars.img + ddfighter.img (in repo firmware/)"

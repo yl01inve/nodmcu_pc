@@ -4,7 +4,8 @@ MEMORY {
   dram (rw) : ORIGIN = 0x3FFE8000, LENGTH = 0x14000
 }
 SECTIONS {
-  .text : { *(.text.boot) *(.text._start) *(.literal*) *(.text*) *(.rodata*) } > iram
-  .data : { *(.data*) } > iram
+  .text   : { *(.text.boot) *(.text._start) *(.literal*) *(.text*) } > iram
+  .data   : { *(.data*) } > iram
+  .rodata : { *(.rodata*) } > dram
   .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(COMMON) _bss_end = .; } > dram
 }

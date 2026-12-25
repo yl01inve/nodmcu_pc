@@ -10,8 +10,11 @@
 
 | 檔案 | 說明 |
 |------|------|
-| `bios.img` | 內建 BIOS：文字模式終端，含 PS/2 掃描碼解碼與指令列 |
+| `ddfighter.img` | **DDFIGHTER 1 格鬥遊戲**（內建預設）：真實 CPU 執行的格鬥遊戲 |
+| `bios.img` | BIOS：文字模式終端，含 PS/2 掃描碼解碼與指令列 |
 | `bars.img` | 8 色條測試圖 + 移動方塊（驗證 VGA 逐腳輸出） |
+| `src/ddfighter.c` | 格鬥遊戲原始碼（C，掃線繪製） |
+| `src/ddf_data.h` | 遊戲資料（CHR-ROM、名稱表、招式表；由原始資料產生） |
 | `src/bios.c` | BIOS 原始碼（C） |
 | `src/bars.c` | 色條原始碼（C） |
 | `src/font.c` | 8×16 點陣字型（ASCII 32–126） |
@@ -25,7 +28,7 @@
 需要 `xtensa-lx106-elf-gcc`（Espressif / earlephilhower 工具鏈）。
 
 ```sh
-cd src && ./build.sh        # 產出 bios.img / bars.img
+cd src && ./build.sh        # 產出 bios.img / bars.img / ddfighter.img
 ```
 
 編譯旗標：`-Os -mlongcalls -mtext-section-literals -ffreestanding -nostdlib`。
@@ -50,3 +53,20 @@ cd src && ./build.sh        # 產出 bios.img / bars.img
 ## 色條韌體（`bars.c`）
 
 固定 8 條垂直色帶 + 黑框，以及一條每秒移動的白色方塊，用來肉眼確認 R/G/B 與 H/V 同步時序。
+
+## 格鬥遊戲（`ddfighter.c`）
+
+**DDFIGHTER 1** 格鬥遊戲的原生移植（遊戲邏輯與美術移植自 YuLiangSun 的 DDFIGHTER1，GPL-3.0）。
+這是**真實 ESP8266 機器碼**，透過 CPU 執行，而非 JS 示範程式。
+
+- **無 framebuffer**：每一條掃描線即時由 CHR-ROM 圖磚、名稱表、血條與角色 metasprite 合成
+  （320×240 中的世界為 256 寬、置中），再逐像素送 GPIO。
+- 遊戲資料（8192 B CHR-ROM、6 張 1024 B 名稱表、招式/角色/素材表）置於 DRAM 的 `.rodata` 段。
+- 狀態機：標題 / 選角 / 開場 / 對戰 / KO / 賽末；招式、AI、受擊判定、投射物、特效、
+  HP / 氣條 / 回合數一應俱全。
+- PS/2 輸入：方向鍵＝移動、`Z`＝A、`X`＝B、`Enter`＝START、`Shift`＝SELECT；
+  第二位玩家為 `W/A/S/D`＋`U/O/P/H`。（1P vs CPU 為預設模式。）
+- 由於渲染散佈於掃描期間，PS/2 於**每一掃描線與每個輸出像素**中密集輪詢以避免漏緣。
+
+> 公平使用聲明：Double Dragon 為 Technos Japan 之商標；本移植之 sprite 僅為非商業致敬。
+

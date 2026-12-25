@@ -50,7 +50,8 @@ P._wide = function (w, pc, next, len) {
       if (op1 === 0 && op2 === 0) {
         /* system / callx / ret */
         if (r === 0 && t === 0xC) { a[0] = pc + 3; this.pc = a[s] >>> 0; return; } // CALLX0
-        if (r === 0 && t === 0x8) { this.pc = a[s] >>> 0; return; }                 // RET / JX
+        if (r === 0 && t === 0x8) { this.pc = a[s] >>> 0; return; }                 // RET
+        if (r === 0 && t === 0xa) { this.pc = a[s] >>> 0; return; }                 // JX
         if (r === 2 && (t === 0xC || t === 0x0 || t === 0x1)) return;                // MEMW/ISYNC/RSYNC
         if (r === 0 && t === 0x0) { a[0] = pc + 3; this.pc = a[s] >>> 0; return; }   // CALLX0 alias
         return this._trap("system r=" + r + " t=" + t, w, pc);
@@ -59,8 +60,8 @@ P._wide = function (w, pc, next, len) {
       if (op1 === 1) {   /* shifts + 16-bit mul */
         switch (op2) {
           case 0: case 1: { var sh = (32 - (((op2 << 4) | t) & 0x1F)) & 0x1F; a[r] = (a[s] << sh) | 0; return; } // SLLI
-          case 2: a[r] = (a[t] >> s) | 0; return;                       // SRAI (shift=s)
-          case 4: a[r] = (a[t] >>> s) | 0; return;                      // SRLI
+          case 2: case 3: { var sh = ((op2 & 1) << 4) | s; a[r] = (a[t] >> sh) | 0; return; }   // SRAI (src=t)
+          case 4: case 5: { var sh = ((op2 & 1) << 4) | s; a[r] = (a[t] >>> sh) | 0; return; }  // SRLI (src=t)
           case 8: { var s8 = this.sar; if (s8 === 0) a[r] = a[t]; else a[r] = ((a[t] >>> s8) | (a[s] << (32 - s8))) | 0; return; } // SRC
           case 9: a[r] = (this.sar >= 32) ? 0 : ((a[t] >>> this.sar) | 0); return; // SRL
           case 0xA: a[r] = (this.sar >= 32) ? 0 : ((a[s] << this.sar) | 0); return; // SLL
@@ -81,7 +82,9 @@ P._wide = function (w, pc, next, len) {
             case 0xA: a[r] = ((a[s] << 2) + a[t]) | 0; return;  // ADDX4
             case 0xB: a[r] = ((a[s] << 3) + a[t]) | 0; return;  // ADDX8
             case 0xC: a[r] = (a[s] - a[t]) | 0; return;
-            case 0xD: a[r] = (a[s] - (a[t] << 1)) | 0; return;
+            case 0xD: a[r] = ((a[s] << 1) - a[t]) | 0; return;  // SUBX2
+            case 0xE: a[r] = ((a[s] << 2) - a[t]) | 0; return;  // SUBX4
+            case 0xF: a[r] = ((a[s] << 3) - a[t]) | 0; return;  // SUBX8
             case 4: /* SAR set: r=0 SSR, r=1 SSL, r=2 SSA8L, r=3 SSA8B */
               if (r === 0 || r === 1) this.sar = a[s] & 0x1F;   // SSR / SSL
               else if (r === 2) this.sar = (a[s] & 3) << 3;     // SSA8L
@@ -106,9 +109,10 @@ P._wide = function (w, pc, next, len) {
             case 0xB: if (a[t] >= 0) a[r] = a[s]; return;  // MOVGEZ
           }
           break;
-        case 4: { /* EXTUI: width=(op2)+1 bits, shift=s, src=t, dest=r */
+        case 4: case 5: { /* EXTUI: width=(op2)+1 bits, shift=s|((op1&1)<<4), src=t, dest=r */
+          var sh = s | ((op1 & 1) << 4);
           var width = op2 + 1; var mask = (width >= 32) ? 0xFFFFFFFF : ((1 << width) >>> 0) - 1;
-          a[r] = ((a[t] >>> s) & mask) | 0; return;
+          a[r] = ((a[t] >>> sh) & mask) | 0; return;
         }
       }
       return this._trap("op0=0 op1=" + op1 + " op2=" + op2, w, pc);
@@ -186,7 +190,13 @@ P._wide = function (w, pc, next, len) {
         case 3: if ((a[s] >>> 0) < (a[t] >>> 0)) this.pc = tgt; return; // BLTU
         case 0xB: if ((a[s] >>> 0) >= (a[t] >>> 0)) this.pc = tgt; return;// BGEU
         case 6: if (((a[s] >>> t) & 1) === 0) this.pc = tgt; return;    // BBCI (bit=t)
-        case 5: if (((a[s] >>> t) & 1) === 1) this.pc = tgt; return;    // BBSI
+        case 0xE: if (((a[s] >>> t) & 1) === 1) this.pc = tgt; return;  // BBSI (bit=t)
+        case 0: if (((a[s] & a[t]) | 0) === 0) this.pc = tgt; return;   // BNONE
+        case 5: if (((a[s] & a[t]) | 0) !== 0) this.pc = tgt; return;   // BANY
+        case 4: if (((a[s] & a[t]) | 0) === (a[t] | 0)) this.pc = tgt; return; // BALL
+        case 8: if (((a[s] & a[t]) | 0) !== (a[t] | 0)) this.pc = tgt; return; // BNALL
+        case 0xC: if (((a[s] >>> (a[t] & 31)) & 1) === 0) this.pc = tgt; return; // BBC
+        case 0xD: if (((a[s] >>> (a[t] & 31)) & 1) === 1) this.pc = tgt; return; // BBS
       }
       return this._trap("branch cond=" + cond, w, pc);
     }
@@ -203,13 +213,13 @@ P._narrow = function (w, pc, next, len) {
     case 0xA: a[r] = (a[s] + a[t]) | 0; return;                                     // ADD.N
     case 0xB: { var ni = (t === 0) ? -1 : t; a[r] = (a[s] + ni) | 0; return; } // ADDI.N (0=>-1, 1..15=>+imm)
     case 0xC:
-      if ((t & 0xE) === 0x8 || (t & 0xE) === 0xC) { /* t in {8,9}=BEQZ.N / {c,d}=BNEZ.N */
-        var off5 = ((t & 1) << 4) | r;                // 5-bit unsigned (forward) offset
-        var tgt = (pc + 4 + off5) >>> 0;
-        var take = ((t & 0xE) === 0x8) ? ((a[s] | 0) === 0) : ((a[s] | 0) !== 0);
+      if (t & 8) { /* BEQZ.N (t in 8..b) / BNEZ.N (t in c..f) */
+        var off6 = ((t & 3) << 4) | r;                // 6-bit unsigned (forward) offset
+        var tgt = (pc + 4 + off6) >>> 0;
+        var take = (t & 4) ? ((a[s] | 0) !== 0) : ((a[s] | 0) === 0);
         if (take) this.pc = tgt; return;
       }
-      { var imm7 = (((w >> 4) & 0xF) << 4) | ((w >> 12) & 0xF); a[s] = se(imm7, 7); return; } // MOVI.N
+      { var imm7 = (((w >> 4) & 0xF) << 4) | ((w >> 12) & 0xF); a[s] = (imm7 >= 96) ? (imm7 - 128) : imm7; return; } // MOVI.N (-32..95)
     case 0xD:
       if (w === 0xF00D) { this.pc = a[0] >>> 0; return; }        // RET.N
       if (w === 0xF03D) return;                                   // NOP.N

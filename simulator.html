@@ -226,8 +226,9 @@
         <div class="note">
           驗證重點：鍵盤以真正的 <b>PS/2 Set-2 協定</b>（start/8 data/odd parity/stop）逐位元送上
           CLK=GPIO0 / DATA=GPIO2，由韌體取樣解碼；畫面為 <b>8 色</b>（GPIO13/14/15 = R/G/B），
-          HSYNC=GPIO5 / VSYNC=GPIO4。內建 BIOS 是最上層的 <code>firmware/src/bios.c</code>，
-          以 <code>xtensa-lx106-elf-gcc</code> 編譯成真實 <code>0xE9</code> 映像後載入執行。
+          HSYNC=GPIO5 / VSYNC=GPIO4。內建 <b>DDFIGHTER 1</b> 格鬥遊戲（<code>firmware/src/ddfighter.c</code>）
+          與 BIOS（<code>firmware/src/bios.c</code>）皆以 <code>xtensa-lx106-elf-gcc</code>
+          編譯成真實 <code>0xE9</code> 映像後載入執行。
         </div>
       </div>
     </div>
@@ -377,8 +378,9 @@ var WIDE = {Backspace:2,Tab:2,CapsLock:2,ShiftLeft:2,ShiftRight:2,Enter:2,Space:
       — PS/2 鍵盤由 GPIO0/GPIO2 以掃描方式讀入（解碼在韌體內）
    ========================================================================= */
 var EXAMPLE_FW = [
-  { file:"bios.img", label:"範例：BIOS 文字終端（bios.bin）" },
-  { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.bin）" }
+  { file:"ddfighter.img", label:"範例：DDFIGHTER 1 格鬥遊戲（ddfighter.img）" },
+  { file:"bios.img", label:"範例：BIOS 文字終端（bios.img）" },
+  { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.img）" }
 ];
 
 function System(){
@@ -410,10 +412,10 @@ System.prototype.loadFirmwareBytes=function(bytes,name){
 };
 System.prototype.loadDefaultFirmware=function(){
   var self=this;
-  this.setStatus("載入內建 BIOS…","");
-  fetch("firmware/bios.img").then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-    .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), "內建 BIOS（bios.img）"); })
-    .catch(function(){ self.setStatus("無法載入內建 BIOS（請由下方上傳 .bin）","err"); });
+  this.setStatus("載入內建 DDFIGHTER 1…","");
+  fetch("firmware/ddfighter.img").then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), "內建 DDFIGHTER 1（ddfighter.img）"); })
+    .catch(function(){ self.setStatus("無法載入內建韌體（請由下方上傳 .bin/.img）","err"); });
 };
 
 /* --- PS/2 監看解碼（僅供面板；實際解碼在韌體） --- */

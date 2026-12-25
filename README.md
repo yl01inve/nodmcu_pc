@@ -22,8 +22,13 @@
   逐位元送進 CLK=GPIO0 / DATA=GPIO2，由**執行中的韌體**輪詢取樣解碼。可用滑鼠或電腦鍵盤輸入。
 - **狀態面板**：即時顯示腳位準位（R/G/B、H/V、KB CLK/DATA）、PS/2 匯流排、RX 狀態、最後掃描碼。
 - **韌體上傳 / 燒錄**：可拖放或選擇 `.bin` / `.img` **真實映像**即時「燒錄」並執行。
-  內建 [`bios.img`](firmware/)（文字終端 BIOS）與 `bars.img`（色條）示範；原始碼與建置腳本見
-  [`firmware/`](firmware/)。
+  內建 [`ddfighter.img`](firmware/)（**DDFIGHTER 1 格鬥遊戲**，預設）、`bios.img`（文字終端 BIOS）
+  與 `bars.img`（色條）示範；原始碼與建置腳本見 [`firmware/`](firmware/)。
+
+> **DDFIGHTER 1**：移植自 YuLiangSun 的 DDFIGHTER1（GPL-3.0）的格鬥遊戲，編譯成**真實 ESP8266 機器碼**，
+> 由 CPU 逐條執行；遊戲**不使用 framebuffer**，而是每一條掃描線即時由 CHR-ROM/名稱表/角色 sprite 合成後
+> 逐像素送 GPIO。操控：方向鍵移動、`Z` 攻擊、`X` 踢、`Enter` 開始、`Shift` 選單。
+> 第二位玩家（或 `1P vs 2P` 模式）：`W/A/S/D` + `U/O/P/H`。
 
 驗證截圖見 [`screenshots/`](screenshots/)（Playwright 載入映像並以鍵盤輸入確認功能正常）。
 

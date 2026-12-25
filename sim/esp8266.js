@@ -248,7 +248,7 @@ System.prototype.loadImage = function (bytes) {
       for (var k = 0; k < l; k++) this.wr8(a + k, bytes[off + k]);
       off += l;
     }
-    this.resetPc = segs.length ? segs[0][0] : IRAM_BASE;
+    this.resetPc = IRAM_BASE;
     return true;
   }
   /* raw flat image -> IRAM base */
