@@ -1,0 +1,135 @@
+{
+  "note": "Measured in sim/sim.wasm (strict Xtensa LX106 + ESP8266, 1 instr = 1 cycle, VGA monitor model). CPU 80 MHz, VGA 320x240x8, fight scene (scene=2). See BEAM_ENGINE.md.",
+  "line_budget_cyc_at_80MHz": 2560,
+  "engines": [
+    {
+      "id": "A",
+      "name": "full-frame buffer; ISR only pushes",
+      "img": "ddfighter.img",
+      "bss_bytes": 92660,
+      "symbol_g": "0x3fffe854",
+      "symbol_scene": "0x3fffe9f0",
+      "rect": {
+        "x0": 0,
+        "y0": 17,
+        "x1": 415,
+        "y1": 240
+      },
+      "scene": 2,
+      "locked": true,
+      "hfreq_hz": 31234,
+      "vfreq_hz": 59,
+      "fps": 55.6,
+      "cyc_per_gameframe": 1438849,
+      "hsync_period_top": [
+        {
+          "period_cyc": 2560,
+          "count": 5958,
+          "freq_hz": 31250
+        },
+        {
+          "period_cyc": 2564,
+          "count": 12,
+          "freq_hz": 31201
+        },
+        {
+          "period_cyc": 2562,
+          "count": 10,
+          "freq_hz": 31226
+        },
+        {
+          "period_cyc": 2558,
+          "count": 10,
+          "freq_hz": 31274
+        }
+      ],
+      "stable_pct": 99
+    },
+    {
+      "id": "B",
+      "name": "single line buffer; compose-then-push inside ISR",
+      "img": "ddfighter_beam.img",
+      "bss_bytes": 16180,
+      "symbol_g": "0x3ffebd94",
+      "symbol_scene": "0x3ffebf30",
+      "rect": {
+        "x0": 14,
+        "y0": 17,
+        "x1": 639,
+        "y1": 68
+      },
+      "scene": 2,
+      "locked": true,
+      "hfreq_hz": 31234,
+      "vfreq_hz": 59,
+      "fps": 39.2,
+      "cyc_per_gameframe": 2040816,
+      "hsync_period_top": [
+        {
+          "period_cyc": 2560,
+          "count": 2342,
+          "freq_hz": 31250
+        },
+        {
+          "period_cyc": 4818,
+          "count": 1701,
+          "freq_hz": 16604
+        },
+        {
+          "period_cyc": 4858,
+          "count": 534,
+          "freq_hz": 16468
+        },
+        {
+          "period_cyc": 9988,
+          "count": 157,
+          "freq_hz": 8010
+        }
+      ],
+      "stable_pct": 39
+    },
+    {
+      "id": "B2",
+      "name": "double line buffer; push-then-compose (race the beam) inside ISR",
+      "img": "ddfighter_beam2.img",
+      "bss_bytes": 16504,
+      "symbol_g": "0x3ffebed8",
+      "symbol_scene": "0x3ffec074",
+      "rect": {
+        "x0": 0,
+        "y0": 1,
+        "x1": 413,
+        "y1": 240
+      },
+      "scene": 2,
+      "locked": true,
+      "hfreq_hz": 17067,
+      "vfreq_hz": 59,
+      "fps": 40,
+      "cyc_per_gameframe": 2000000,
+      "hsync_period_top": [
+        {
+          "period_cyc": 2560,
+          "count": 2886,
+          "freq_hz": 31250
+        },
+        {
+          "period_cyc": 4687,
+          "count": 1320,
+          "freq_hz": 17068
+        },
+        {
+          "period_cyc": 4727,
+          "count": 520,
+          "freq_hz": 16924
+        },
+        {
+          "period_cyc": 9857,
+          "count": 154,
+          "freq_hz": 8116
+        }
+      ],
+      "stable_pct": 48
+    }
+  ]
+}
