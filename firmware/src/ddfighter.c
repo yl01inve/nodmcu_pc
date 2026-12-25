@@ -28,7 +28,7 @@
 #define CHR ddf_chr
 
 /* build/version tag shown on the title screen (bump on every change) */
-#define FWVER "BUILD R5  12-25"
+#define FWVER "BUILD R6  12-25"
 
 /* ---------------- constants ---------------- */
 #define BTN_A 0x80
@@ -703,6 +703,8 @@ static void barTiles(int value,int n,const unsigned char* bars,unsigned char* ou
 }
 
 static void drawHUD(void){
+    /* HUD only occupies rows 16..39 (names/bars/clock/wins) and 64..71 (msg) */
+    if(!((curLine>=16&&curLine<40)||(curLine>=64&&curLine<72))) return;
     const unsigned char* pal=stagePal0();
     const unsigned char p0[4]={0,0,0,7};
     unsigned char hb0[12],hb1[12],rb0[8],rb1[8];
@@ -768,36 +770,63 @@ static void draw_select_sprites(void){
 }
 static void draw_title_sprites(void){ drawMeta(&ddf_fx[6][0], ddf_fx_len[6], 72, g.mode*16+148, 0); }
 
-/* background for one scanline, straight from the scene nametable */
-static void bgLine(int y){
-    int r=y>>3, sub=y&7, c;
-    const unsigned char* nt;
-    int bankbase;
-    if(scene==0){ nt=ddf_ntTitle; bankbase=256; }
-    else if(scene==1){ nt=ddf_ntSelect; bankbase=(r<11)?0:256; }
-    else { nt=(g.pchar[1]==0?ddf_ntStage0:(g.pchar[1]==1?ddf_ntStage1:(g.pchar[1]==2?ddf_ntStage2:ddf_ntStage3))); bankbase=256; }
-    for(c=0;c<32;c++){
-        int tile;
-        ps2_poll(); ps2_poll();
-        tile=nt[r*32+c];
-        int ab=nt[960+((r>>2)*8)+(c>>2)];
-        int q=((r&2)<<1)|(c&2);
-        int p=(ab>>q)&3;
+/* per-scene background palette lookup: bgLUT[p*4+v] -> final colour index.
+ * The background is static per scene, so it is decoded ONCE into a packed
+ * 2bpp buffer (bgpack) and each frame is only re-expanded through bgLUT. */
+static unsigned char bgLUT[16];
+static unsigned char bgpack[SH][64];           /* 256 px/row, 2 bits each */
+static int bgpackScene=-1, bgpackPchar=-1;
+
+static void buildBgLUT(void){
+    int p,v;
+    for(p=0;p<4;p++){
         const unsigned char* pr;
-        int ctile, cb, p0, p1, bx, x;
-        if(scene==0){ pr=(p==0)?ddf_titlePal:(ddf_bgPals+p*4); }
-        else if(scene==1){ pr=ddf_selectPals+p*4; }
-        else { pr=ddf_bgPals+g.pchar[1]*16+p*4; }
-        ctile=bankbase+tile;
-        cb=ctile*16+sub;
-        p0=CHR[cb]; p1=CHR[cb+8];
-        bx=WX+g.shx+c*8;
-        for(x=0;x<8;x++){
-            int v=((p0>>(7-x))&1)|(((p1>>(7-x))&1)<<1);
-            int col=ddf_nesMap[pr[v]&63];
-            int sx=bx+x;
-            if(sx>=0&&sx<SW) linebuf[sx]=(unsigned char)col;
+        if(scene==0) pr=(p==0)?ddf_titlePal:(ddf_bgPals+p*4);
+        else if(scene==1) pr=ddf_selectPals+p*4;
+        else pr=ddf_bgPals+g.pchar[1]*16+p*4;
+        for(v=0;v<4;v++) bgLUT[p*4+v]=(unsigned char)ddf_nesMap[pr[v]&63];
+    }
+}
+/* decode every tile of the current scene into packed 2bpp form (once) */
+static void buildBgPack(void){
+    int y,c;
+    const unsigned char* nt; int bankbase;
+    for(y=0;y<SH;y++){
+        int r=y>>3, sub=y&7, ra=r*32;
+        unsigned char* out=bgpack[y];
+        if(scene==0){ nt=ddf_ntTitle; bankbase=256; }
+        else if(scene==1){ nt=ddf_ntSelect; bankbase=(r<11)?0:256; }
+        else { nt=(g.pchar[1]==0?ddf_ntStage0:(g.pchar[1]==1?ddf_ntStage1:(g.pchar[1]==2?ddf_ntStage2:ddf_ntStage3))); bankbase=256; }
+        for(c=0;c<32;c++){
+            int tile=nt[ra+c];
+            const unsigned char* chr=CHR+(bankbase+tile)*16+sub;
+            unsigned b0=chr[0], b1=chr[8];
+            out[c*2]  =(unsigned char)( ((b0>>7)&1)|(((b1>>7)&1)<<1)|(((b0>>6)&1)<<2)|(((b1>>6)&1)<<3)
+                                       |(((b0>>5)&1)<<4)|(((b1>>5)&1)<<5)|(((b0>>4)&1)<<6)|(((b1>>4)&1)<<7) );
+            out[c*2+1]=(unsigned char)( ((b0>>3)&1)|(((b1>>3)&1)<<1)|(((b0>>2)&1)<<2)|(((b1>>2)&1)<<3)
+                                       |(((b0>>1)&1)<<4)|(((b1>>1)&1)<<5)|((b0&1)<<6)|((b1&1)<<7) );
         }
+    }
+}
+/* background scanline: expand the packed 2bpp row through the palette LUT.
+ * The background is always fully on-screen (WX=32, 256 wide), no bounds test. */
+static void bgLine(int y){
+    int r=y>>3, c;
+    const unsigned char* nt;
+    unsigned char* dst;
+    const unsigned char* pk=bgpack[y];
+    if(scene==0) nt=ddf_ntTitle;
+    else if(scene==1) nt=ddf_ntSelect;
+    else nt=(g.pchar[1]==0?ddf_ntStage0:(g.pchar[1]==1?ddf_ntStage1:(g.pchar[1]==2?ddf_ntStage2:ddf_ntStage3)));
+    dst=linebuf+(WX+g.shx);
+    for(c=0;c<32;c++){
+        int ab=nt[960+((r>>2)*8)+(c>>2)];
+        int p=(ab>>(((r&2)<<1)|(c&2)))&3;
+        const unsigned char* lut=bgLUT+p*4;
+        unsigned w0=pk[c*2], w1=pk[c*2+1];
+        dst[0]=lut[w0&3]; dst[1]=lut[(w0>>2)&3]; dst[2]=lut[(w0>>4)&3]; dst[3]=lut[(w0>>6)&3];
+        dst[4]=lut[w1&3]; dst[5]=lut[(w1>>2)&3]; dst[6]=lut[(w1>>4)&3]; dst[7]=lut[(w1>>6)&3];
+        dst+=8;
     }
 }
 
@@ -899,6 +928,7 @@ static inline void wait_cycles(unsigned n){ unsigned t=rd_ccount(); while((unsig
 
 void isr_body(void){
     FRC1_INT = 1;                                 /* clear FRC1 interrupt */
+    ps2_poll(); ps2_poll();                       /* sample PS/2 every scanline (~2.5k cyc) */
     int l = vline;
     if(l==490) GPIO_W1TC=(1u<<PIN_VS);            /* VSYNC negative pulse */
     else if(l==492) GPIO_W1TS=(1u<<PIN_VS);
@@ -940,10 +970,16 @@ int main(void){
         if(scene==2 && g.gstate!=G_TITLE) loadSpriteHair();
         g.shx = g.shake? ((g.shake&2)?2:0) : 0;
 
+        if(scene!=bgpackScene || g.pchar[1]!=bgpackPchar){
+            buildBgLUT(); buildBgPack(); bgpackScene=scene; bgpackPchar=g.pchar[1];
+        }
         for(y=0;y<SH;y++){                           /* render whole frame into fb */
             curLine=y;
             linebuf=vga_fb[y];
-            for(x=0;x<SW;x++) linebuf[x]=0;
+            ps2_poll(); ps2_poll();
+            /* only the side borders need clearing (bg covers x=32..289) */
+            for(x=0;x<=35;x++) linebuf[x]=0;
+            for(x=286;x<SW;x++) linebuf[x]=0;
             bgLine(y);
             if(scene==0){ const unsigned char fp[4]={0,0,0,7}; draw_title_sprites(); drawTextLine(FWVER,68,232,fp); }
             else if(scene==1) draw_select_sprites();

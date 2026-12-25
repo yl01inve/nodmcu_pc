@@ -1,7 +1,7 @@
 ENTRY(_boot)
 MEMORY {
   iram (rx) : ORIGIN = 0x40100000, LENGTH = 0x8000
-  dram (rw) : ORIGIN = 0x3FFE8000, LENGTH = 0x14000
+  dram (rw) : ORIGIN = 0x3FFE8000, LENGTH = 0x17000
   irom (rx) : ORIGIN = 0x40200000, LENGTH = 0x100000
 }
 SECTIONS {
