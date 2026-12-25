@@ -77,14 +77,31 @@ System.prototype.wr8 = function (a, v) {
 };
 System.prototype.wr16 = function (a, v) { this.wr8(a, v & 0xFF); this.wr8(a + 1, (v >> 8) & 0xFF); };
 System.prototype.wr32 = function (a, v) {
-  v >>>= 0;
-  /* GPIO writes are effectively 32-bit single-access; handle by address */
-  a >>>= 0;
-  if (a >= 0x60000300 && a <= 0x60000324) { this.ioWrite32(a, v); return; }
+  a >>>= 0; v >>>= 0;
+  if (a >= 0x60000300 && a < 0x60000340) {           /* GPIO fast path */
+    var off = (a - 0x60000300) >> 2;
+    if (off === 0) { this._gpioSet(v, true); return; }        // GPIO_OUT  (emits a pixel)
+    if (off === 1) { this._gpioSet(this.gpio_out | v, false); return; } // W1TS
+    if (off === 2) { this._gpioSet(this.gpio_out & ~v, false); return; }// W1TC
+    this._gpioReg(off, v); return;
+  }
   if (a >= 0x60000600 && a <= 0x6000062C) { this.ioWrite32(a, v); return; }
   if (a >= 0x60000000 && a < 0x60000060) { this.ioWrite32(a, v); return; }
   this.wr8(a, v & 0xFF); this.wr8(a + 1, (v >> 8) & 0xFF);
   this.wr8(a + 2, (v >> 16) & 0xFF); this.wr8(a + 3, (v >> 24) & 0xFF);
+};
+/* streamlined GPIO output update: sync-edge detection + pixel emission */
+System.prototype._gpioSet = function (cur, wroteOut) {
+  var prev = this.gpio_out; this.gpio_out = cur;
+  if ((prev & 0x20) && !(cur & 0x20)) { this.beamX = 0; this.beamY++; }
+  if ((prev & 0x10) && !(cur & 0x10)) { this.beamX = 0; this.beamY = -1; this.vsyncActive = true; this.frames++; }
+  this.hsync = (cur >> 5) & 1; this.vsync = (cur >> 4) & 1;
+  if (wroteOut) {
+    var idx = ((cur >> 13) & 1) | (((cur >> 14) & 1) << 1) | (((cur >> 15) & 1) << 2);
+    if (this.beamY >= 0 && this.beamY < this.H && this.beamX < this.W)
+      this.fb[this.beamY * this.W + this.beamX] = idx;
+    this.beamX++; this.pixels++;
+  }
 };
 
 /* ---------------- IO: GPIO / TIMER / UART ---------------- */
@@ -258,11 +275,12 @@ System.prototype.loadImage = function (bytes) {
 };
 
 System.prototype.run = function (maxCycles) {
-  var c = this.cpu;
+  var c = this.cpu, p = this.ps2;
   var end = c.cycles + maxCycles;
   while (!c.halted && c.cycles < end) {
     c.step();
-    this._ps2Tick();
+    if (p.bitIdx >= 0 || p.queue.length || p.gap > 0) this._ps2Tick();
+    else p.tick++;
     this.frc1.count++; this.frc2.count++;
   }
   return c.cycles;

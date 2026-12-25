@@ -27,17 +27,25 @@ P.reset = function (pc) {
 P.step = function () {
   var bus = this.bus, a = this.a;
   var pc = this.pc >>> 0;
-  var b0 = bus.rd8(pc);
-  var op0 = b0 & 0xF;
-  var w, len;
-  if (op0 >= 8) { w = (b0 | (bus.rd8(pc + 1) << 8)) >>> 0; len = 2; }
-  else { w = (b0 | (bus.rd8(pc + 1) << 8) | (bus.rd8(pc + 2) << 16)) >>> 0; len = 3; }
+  var b0, w, len, m, o;
+  if (pc >= 0x40100000 && pc < 0x40110000) {           /* IRAM fast path */
+    m = bus.iram; o = pc - 0x40100000; b0 = m[o];
+    if ((b0 & 0xF) >= 8) { w = (b0 | (m[o + 1] << 8)) >>> 0; len = 2; }
+    else { w = (b0 | (m[o + 1] << 8) | (m[o + 2] << 16)) >>> 0; len = 3; }
+  } else if (pc >= 0x40200000 && pc < 0x40300000) {     /* flash fast path */
+    m = bus.flash; o = pc - 0x40200000; b0 = m[o];
+    if ((b0 & 0xF) >= 8) { w = (b0 | (m[o + 1] << 8)) >>> 0; len = 2; }
+    else { w = (b0 | (m[o + 1] << 8) | (m[o + 2] << 16)) >>> 0; len = 3; }
+  } else {
+    b0 = bus.rd8(pc);
+    if ((b0 & 0xF) >= 8) { w = (b0 | (bus.rd8(pc + 1) << 8)) >>> 0; len = 2; }
+    else { w = (b0 | (bus.rd8(pc + 1) << 8) | (bus.rd8(pc + 2) << 16)) >>> 0; len = 3; }
+  }
   var next = (pc + len) >>> 0;
   if (this.trace) this.trace(pc, w, len);
   this.pc = next;
   this.cycles++;
-
-  if (op0 >= 8) return this._narrow(w, pc, next, len);
+  if ((w & 0xF) >= 8) return this._narrow(w, pc, next, len);
   return this._wide(w, pc, next, len);
 };
 

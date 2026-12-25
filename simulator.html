@@ -241,8 +241,8 @@
 </div>
 
 <!-- 嚴格 CPU 層級模擬：Xtensa LX106 解譯器 + ESP8266 周邊（GPIO/計時器/UART） -->
-<script src="sim/xtensa.js"></script>
-<script src="sim/esp8266.js"></script>
+<!-- 以每次載入的時間戳記破除快取，確保永遠取得最新模擬器程式碼 -->
+<script>(function(){var v=Date.now();document.write('<script src="sim/xtensa.js?v='+v+'"><\/script><script src="sim/esp8266.js?v='+v+'"><\/script>');})();</script>
 <script>
 "use strict";
 (function(){
