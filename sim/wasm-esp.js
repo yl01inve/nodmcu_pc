@@ -60,6 +60,19 @@ P.ps2Send = function (scancodes) {
   for (var i = 0; i < scancodes.length; i++) this.exp.sim_ps2_send(scancodes[i] & 0xFF);
 };
 
+/* Timing-strict readout: the firmware's real HSYNC/VSYNC edge timing. */
+P.vgaTiming = function () {
+  var e = this.exp, cpu = 80e6;
+  var hp = e.sim_hsync_period() >>> 0, vp = e.sim_vsync_period() >>> 0;
+  return {
+    hsyncPeriod: hp, vsyncPeriod: vp,
+    hsyncLow: e.sim_hsync_low() >>> 0,
+    lines: e.sim_lines_per_frame() >>> 0,
+    hsyncHz: hp ? cpu / hp : 0,
+    vsyncHz: vp ? cpu / vp : 0
+  };
+};
+
 root.WASM = root.WASM || {};
 
 /* Instantiate sim/sim.wasm and return { ESP8266, exports } via a Promise. */

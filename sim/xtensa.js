@@ -107,7 +107,11 @@ P._wide = function (w, pc, next, len) {
             case 0xB: a[r] = Math.imul(a[s], a[t]) | 0; return;
           }
           break;
-        case 3: /* min/max/movcc */
+        case 3: /* min/max/movcc + RSR/WSR special registers */
+          if (op2 === 0) { var sr0 = (r << 4) | s; /* RSR: sr=(r<<4)|s */
+            var v0 = (sr0 === 234) ? this.cycles : (sr0 === 3) ? this.sar : 0; a[t] = v0 | 0; return; }
+          if (op2 === 1) { var sr1 = (r << 4) | s; /* WSR */
+            if (sr1 === 3) this.sar = a[t] & 0x1F; else if (sr1 === 234) this.cycles = a[t] >>> 0; return; }
           switch (op2) {
             case 4: a[r] = a[s] < a[t] ? a[s] : a[t]; return;
             case 5: a[r] = a[s] > a[t] ? a[s] : a[t]; return;

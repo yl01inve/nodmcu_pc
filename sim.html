@@ -216,6 +216,21 @@
       </div>
 
       <div class="panel" style="margin-top:18px;">
+        <h2>VGA 時序（實測 · timing-strict）</h2>
+        <div class="status">
+          <div class="kv"><span>HSYNC 頻率</span><b id="vgaHs">－</b></div>
+          <div class="kv"><span>VSYNC 頻率</span><b id="vgaVs">－</b></div>
+          <div class="kv"><span>HSYNC 低脈衝</span><b id="vgaLow">－</b></div>
+          <div class="kv"><span>每幀行數</span><b id="vgaLines">－</b></div>
+          <div class="kv"><span>VGA 判定</span><b id="vgaVerdict">－</b></div>
+        </div>
+        <p class="mini" style="margin:8px 0 0;">
+          直接量測韌體經 GPIO4/5 送出的 HSYNC/VSYNC 邊緣時序。合法 VGA（640x480@60）為
+          HSYNC ≈31.47kHz、VSYNC ≈59.94Hz、525 行。
+        </p>
+      </div>
+
+      <div class="panel" style="margin-top:18px;">
         <h2>模擬器說明</h2>
         <p class="mini" style="margin:0 0 8px;">
           <b>嚴格 CPU 層級模擬</b>：內建 <b>Xtensa LX106 指令集解譯器</b>（真實 16/24-bit 機器碼，
@@ -379,6 +394,7 @@ var WIDE = {Backspace:2,Tab:2,CapsLock:2,ShiftLeft:2,ShiftRight:2,Enter:2,Space:
    ========================================================================= */
 var EXAMPLE_FW = [
   { file:"ddfighter.img", label:"範例：DDFIGHTER 1 格鬥遊戲（ddfighter.img）" },
+  { file:"vga256.img", label:"範例：VGA 時序測試圖形（vga256.img·espvgax2 時序）" },
   { file:"bios.img", label:"範例：BIOS 文字終端（bios.img）" },
   { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.img）" }
 ];
@@ -487,6 +503,17 @@ System.prototype.updatePanel=function(now){
   document.getElementById("lastScan").textContent=this.lastScan;
   document.getElementById("lastKey").textContent=this.lastKeyText;
   document.getElementById("rxCount").textContent=this.received;
+  var vt=this.esp.vgaTiming?this.esp.vgaTiming():null;
+  if(vt){
+    document.getElementById("vgaHs").textContent=vt.hsyncHz?(vt.hsyncHz/1000).toFixed(2)+" kHz":"－";
+    document.getElementById("vgaVs").textContent=vt.vsyncHz?vt.vsyncHz.toFixed(2)+" Hz":"－";
+    document.getElementById("vgaLow").textContent=(vt.hsyncLow/80e6*1e6).toFixed(2)+" us";
+    document.getElementById("vgaLines").textContent=vt.lines;
+    var ok=vt.hsyncHz>31.0e3&&vt.hsyncHz<31.9e3&&vt.vsyncHz>58.5&&vt.vsyncHz<61.5&&vt.lines>480;
+    var ve=document.getElementById("vgaVerdict");
+    ve.textContent=ok?"合法（≈VGA 640x480@60）":"未達 VGA 時序";
+    ve.style.color=ok?"var(--accent2)":"var(--warn)";
+  }
 };
 
 /* --- 電源 / 重置 --- */

@@ -352,6 +352,19 @@ static void wide(u32 w, u32 pc) {
         }
         break;
       case 3:
+        if (op2 == 0) {                                  /* RSR: sr=(r<<4)|s */
+          u32 sr = (r << 4) | s; u32 v;
+          if (sr == 234) v = cycles;                     /* CCOUNT */
+          else if (sr == 3) v = (u32)SAR;                /* SAR */
+          else v = 0;
+          A[t] = (i32)v; return;
+        }
+        if (op2 == 1) {                                  /* WSR */
+          u32 sr = (r << 4) | s;
+          if (sr == 3) SAR = (int)(A[t] & 0x1F);
+          else if (sr == 234) cycles = (u32)A[t];
+          return;
+        }
         switch (op2) {
           case 4: A[r] = A[s] < A[t] ? A[s] : A[t]; return;
           case 5: A[r] = A[s] > A[t] ? A[s] : A[t]; return;

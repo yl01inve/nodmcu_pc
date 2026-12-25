@@ -16,4 +16,5 @@ build() { # <name> <sources...>
 build bios bios.c font.c
 build bars bars.c
 build ddfighter ddfighter.c
-echo "built bios.img + bars.img + ddfighter.img (in repo firmware/)"
+build vga256 vga256.c
+echo "built bios.img + bars.img + ddfighter.img + vga256.img (in repo firmware/)"
