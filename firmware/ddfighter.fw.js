@@ -291,7 +291,8 @@ function step_fighter(){
       if(g.ptimer[x] > D.mv_start[y]+D.mv_active[y]+D.mv_recover[y]){ g.pstate[x]=ST_FREE; }
       break;
     }
-    case ST_HIT: {
+    case ST_HIT:
+    case ST_BLOCK: {   /* original: both ST_HIT and ST_BLOCK use fs_stun */
       g.px[x]+= (g.pvx[x]<<24>>24);
       if((g.frame&3)===0){ if(g.pvx[x]>0) g.pvx[x]--; else if(g.pvx[x]<0) g.pvx[x]++; }
       g.ptimer[x]--;
@@ -319,7 +320,7 @@ function step_fighter(){
       else { if(g.ph[x]>=4){ g.ph[x]-=4; } else { g.ph[x]=0; g.pstate[x]=ST_DOWN; g.ptimer[x]=40; g.shake=6; add_dust(x,5); } }
       break;
     }
-    default: break; /* ST_BLOCK, ST_WIN, ST_DEAD: nothing here */
+    default: break; /* ST_WIN, ST_DEAD: nothing here */
   }
   fs_end();
 }
