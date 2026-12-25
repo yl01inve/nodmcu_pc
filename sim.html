@@ -413,7 +413,7 @@ System.prototype.loadFirmwareBytes=function(bytes,name){
 System.prototype.loadDefaultFirmware=function(){
   var self=this;
   this.setStatus("載入內建 DDFIGHTER 1…","");
-  fetch("firmware/ddfighter.img").then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  fetch("firmware/ddfighter.img?v="+Date.now()).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), "內建 DDFIGHTER 1（ddfighter.img）"); })
     .catch(function(){ self.setStatus("無法載入內建韌體（請由下方上傳 .bin/.img）","err"); });
 };
@@ -575,7 +575,7 @@ System.prototype.loadExamples=function(){
   });
   sel.addEventListener("change",function(){
     var file=sel.value; if(!file) return;
-    fetch("firmware/"+file).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    fetch("firmware/"+file+"?v="+Date.now()).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
       .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), file); })
       .catch(function(){ self.setStatus("無法載入 "+file,"err"); });
   });

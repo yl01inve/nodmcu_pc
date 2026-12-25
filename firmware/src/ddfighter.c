@@ -27,6 +27,9 @@
 #define WX 32                 /* world (256 wide) centred in 320 */
 #define CHR ddf_chr
 
+/* build/version tag shown on the title screen (bump on every change) */
+#define FWVER "BUILD R4  12-25"
+
 /* ---------------- constants ---------------- */
 #define BTN_A 0x80
 #define BTN_B 0x40
@@ -896,7 +899,7 @@ int main(void){
             curLine=y;
             for(x=0;x<SW;x++) linebuf[x]=0;
             bgLine(y);
-            if(scene==0) draw_title_sprites();
+            if(scene==0){ const unsigned char fp[4]={0,0,0,7}; draw_title_sprites(); drawTextLine(FWVER,68,232,fp); }
             else if(scene==1) draw_select_sprites();
             else { drawHUD(); draw_all(); }
             GPIO_W1TC=(1u<<PIN_HS); small_delay(); GPIO_W1TS=(1u<<PIN_HS);
