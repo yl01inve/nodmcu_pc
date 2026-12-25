@@ -15,6 +15,9 @@ function CPU(bus) {
   this.halted = false;
   this.trap = null;                 // message when illegal/abort
   this.trace = null;                // optional cb(pc,word,op0)
+  /* interrupts: PS(0xE6) INTENABLE(0xE4) VECBASE(0xE7) EPC1(0xB1) EXCCAUSE(0xE8) */
+  this.ps = 0; this.intenable = 0; this.vecbase = 0x40000000 >>> 0;
+  this.epc1 = 0; this.eps1 = 0; this.exccause = 0; this.irqPending = false;
 }
 var P = CPU.prototype;
 
@@ -22,9 +25,19 @@ P.reset = function (pc) {
   for (var i = 0; i < 16; i++) this.a[i] = 0;
   this.pc = pc >>> 0;
   this.sar = 0; this.cycles = 0; this.halted = false; this.trap = null;
+  this.ps = 0; this.intenable = 0; this.vecbase = 0x40000000 >>> 0;
+  this.epc1 = 0; this.eps1 = 0; this.exccause = 0; this.irqPending = false;
 };
 
 P.step = function () {
+  /* level-1 interrupt check (taken between instructions, like real hardware) */
+  if (!this.halted && this.irqPending && (this.intenable & 1) &&
+      (this.ps & 0xF) === 0 && !(this.ps & 0x10)) {
+    this.eps1 = this.ps; this.epc1 = this.pc >>> 0;
+    this.ps = (this.ps & ~0xF) | 1; this.ps |= 0x10;   // INTLEVEL=1, EXCM=1
+    this.pc = (this.vecbase + 0x10) >>> 0;             // level-1 vector
+    return;
+  }
   var bus = this.bus, a = this.a;
   var pc = this.pc >>> 0;
   var b0, w, len, m, o;
@@ -61,6 +74,7 @@ P._wide = function (w, pc, next, len) {
         if (r === 0 && t === 0x8) { this.pc = a[s] >>> 0; return; }                 // RET
         if (r === 0 && t === 0xa) { this.pc = a[s] >>> 0; return; }                 // JX
         if (r === 2 && (t === 0xC || t === 0x0 || t === 0x1)) return;                // MEMW/ISYNC/RSYNC
+        if (r === 3 && t === 0x1) { this.pc = this.epc1 >>> 0; this.ps = this.eps1; return; } // RFI
         if (r === 0 && t === 0x0) { a[0] = pc + 3; this.pc = a[s] >>> 0; return; }   // CALLX0 alias
         return this._trap("system r=" + r + " t=" + t, w, pc);
       }
@@ -109,9 +123,19 @@ P._wide = function (w, pc, next, len) {
           break;
         case 3: /* min/max/movcc + RSR/WSR special registers */
           if (op2 === 0) { var sr0 = (r << 4) | s; /* RSR: sr=(r<<4)|s */
-            var v0 = (sr0 === 234) ? this.cycles : (sr0 === 3) ? this.sar : 0; a[t] = v0 | 0; return; }
+            var v0 = (sr0 === 234) ? this.cycles : (sr0 === 3) ? this.sar :
+                     (sr0 === 230) ? this.ps : (sr0 === 231) ? this.vecbase :
+                     (sr0 === 228) ? this.intenable : (sr0 === 226) ? (this.irqPending ? 1 : 0) :
+                     (sr0 === 177) ? this.epc1 : (sr0 === 232) ? this.exccause : 0;
+            a[t] = v0 | 0; return; }
           if (op2 === 1) { var sr1 = (r << 4) | s; /* WSR */
-            if (sr1 === 3) this.sar = a[t] & 0x1F; else if (sr1 === 234) this.cycles = a[t] >>> 0; return; }
+            if (sr1 === 3) this.sar = a[t] & 0x1F;
+            else if (sr1 === 234) this.cycles = a[t] >>> 0;
+            else if (sr1 === 230) this.ps = a[t] >>> 0;
+            else if (sr1 === 231) this.vecbase = a[t] >>> 0;
+            else if (sr1 === 228) this.intenable = a[t] >>> 0;
+            else if (sr1 === 177) this.epc1 = a[t] >>> 0;
+            return; }
           switch (op2) {
             case 4: a[r] = a[s] < a[t] ? a[s] : a[t]; return;
             case 5: a[r] = a[s] > a[t] ? a[s] : a[t]; return;

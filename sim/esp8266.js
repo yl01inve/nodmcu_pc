@@ -25,7 +25,7 @@ function System(opts) {
   /* GPIO */
   this.gpio_out = 0; this.gpio_en = 0; this.gpio_in_ext = 0x5; // external inputs (PS/2)
   /* TIMER FRC1 */
-  this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 };
+  this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 }; this.frc1Acc = 0;
   this.frc2 = { load: 0, ctrl: 0, count: 0, int: 0 };
   /* UART */
   this.uart = { tx: [], clkdiv: 0, status: 0 };
@@ -177,11 +177,13 @@ System.prototype._vsyncEdge = function (cur) {
 
 System.prototype._timerReg = function (a, v) {
   var r = a - 0x60000600;
-  var t = (r < 0x20) ? this.frc1 : this.frc2;
+  var p1 = (r < 0x20);
+  var t = p1 ? this.frc1 : this.frc2;
   var o = r & 0x1F;
-  if (o === 0x00) t.load = v;
-  else if (o === 0x08) { t.ctrl = v; if (v & 1) t.count = t.load; }
-  else if (o === 0x0C) t.int = v;
+  if (o === 0x00) t.load = v >>> 0;
+  else if (o === 0x04) t.count = v >>> 0;
+  else if (o === 0x08) { t.ctrl = v >>> 0; t.count = t.load; if (p1) this.frc1Acc = 0; }
+  else if (o === 0x0C) { t.int = v >>> 0; if (p1 && (v & 1)) this.cpu.irqPending = false; }
 };
 
 System.prototype._uartReg = function (a, v) {
@@ -243,7 +245,7 @@ System.prototype.reset = function () {
   this.dram.fill(0); this.iram.fill(0); this.fb.fill(0);
   this.gpio_out = 0; this.gpio_en = 0; this.gpio_in_ext = 0x5;
   this.beamX = 0; this.beamY = -1; this.vsyncActive = false; this.frames = 0;
-  this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 };
+  this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 }; this.frc1Acc = 0;
   this.frc2 = { load: 0, ctrl: 0, count: 0, int: 0 };
   this.uart.tx = [];
   this.ps2.queue = []; this.ps2.bits = []; this.ps2.bitIdx = -1; this.ps2.tick = 0; this.ps2.gap = 0;
@@ -281,7 +283,17 @@ System.prototype.run = function (maxCycles) {
     c.step();
     if (p.bitIdx >= 0 || p.queue.length || p.gap > 0) this._ps2Tick();
     else p.tick++;
-    this.frc1.count++; this.frc2.count++;
+    var fc = this.frc1;
+    if (fc.ctrl & 0x80) {                            /* FRC1 enabled */
+      var dv = (fc.ctrl & 0xF) === 1 ? 16 : (fc.ctrl & 0xF) >= 2 ? 256 : 1;
+      if (++this.frc1Acc >= dv) {
+        this.frc1Acc = 0;
+        if (fc.count === 0) { c.irqPending = true;
+          if (fc.ctrl & 0x40) fc.count = fc.load; else fc.ctrl &= ~0x80; }
+        else fc.count--;
+      }
+    }
+    this.frc2.count++;
   }
   return c.cycles;
 };

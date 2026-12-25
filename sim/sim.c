@@ -51,7 +51,18 @@ static int beamX = 0, beamY = -1;
 /* ---------------- TIMER / UART ---------------- */
 static u32 frc1_load, frc1_ctrl, frc1_count, frc1_int;
 static u32 frc2_load, frc2_ctrl, frc2_count, frc2_int;
+static u32 frc1_acc = 0, frc2_acc = 0;
+static int frc1_int_pending = 0;
 static u32 uart_clkdiv = 0;
+
+/* ---------------- CPU interrupt state ---------------- */
+/* Xtensa special registers needed for a level-1 (timer) interrupt:
+   PS(0xE6) INTENABLE(0xE4) VECBASE(0xE7) INTERRUPT(0xE2) EPC1(0xB1)
+   EXCCAUSE(0xE8).  Model: the FRC1 timer raises CPU interrupt line 0
+   (INTENABLE bit 0); when enabled and PS.INTLEVEL==0 && !PS.EXCM the CPU
+   vectors to VECBASE+0x10, saving PC->EPC1 and PS->EPS1; `rfi 1` returns. */
+static u32 ps = 0, intenable = 0, vecbase = 0x40000000u;
+static u32 epc1 = 0, eps1 = 0, exccause = 0, excvaddr = 0;
 
 /* ---------------- PS/2 device ---------------- */
 static int ps2_clk = 1, ps2_data = 1;
@@ -97,6 +108,8 @@ static u32 ioRead(u32 a, int sz) {
     u32 r = a - 0x60000600u;
     if (r == 0x00) return frc1_load;
     if (r == 0x04) return frc1_count;
+    if (r == 0x08) return frc1_ctrl;
+    if (r == 0x0C) return frc1_int;
     if (r == 0x20) return frc2_load;
     if (r == 0x24) return frc2_count;
     return 0;
@@ -118,8 +131,30 @@ static void timerReg(u32 a, u32 v) {
   u32 r = a - 0x60000600u, o = r & 0x1Fu;
   int p1 = (r < 0x20u);
   if (o == 0x00) { if (p1) frc1_load = v; else frc2_load = v; }
-  else if (o == 0x08) { if (p1) { frc1_ctrl = v; if (v & 1) frc1_count = frc1_load; } else { frc2_ctrl = v; if (v & 1) frc2_count = frc2_load; } }
-  else if (o == 0x0C) { if (p1) frc1_int = v; else frc2_int = v; }
+  else if (o == 0x04) { if (p1) frc1_count = v; else frc2_count = v; }
+  else if (o == 0x08) {
+    if (p1) { frc1_ctrl = v; frc1_count = frc1_load; frc1_acc = 0; }
+    else { frc2_ctrl = v; frc2_count = frc2_load; frc2_acc = 0; }
+  }
+  else if (o == 0x0C) {
+    if (p1) { frc1_int = v; if (v & 1u) frc1_int_pending = 0; }   /* write 1 clears */
+    else frc2_int = v;
+  }
+}
+/* FRC1 clock divider code -> divide factor (ESP8266: 0=/1, 1=/16, 2,3=/256) */
+static u32 frc1Div(void) { u32 d = frc1_ctrl & 0xFu; return (d == 1) ? 16u : (d >= 2) ? 256u : 1u; }
+static void timerTick(void) {
+  if (frc1_ctrl & 0x80u) {                       /* enabled */
+    if (++frc1_acc >= frc1Div()) {
+      frc1_acc = 0;
+      if (frc1_count == 0) {
+        frc1_int_pending = 1;
+        if (frc1_ctrl & 0x40u) frc1_count = frc1_load;   /* auto-reload */
+        else frc1_ctrl &= ~0x80u;                        /* one-shot: stop */
+      } else frc1_count--;
+    }
+  }
+  frc2_count++;
 }
 static void uartReg(u32 a, u32 v) {
   u32 off = a - 0x60000000u;
@@ -274,6 +309,14 @@ static void trap(u32 w, u32 pc) { halted = 1; trap_pc = pc; trap_word = w; }
 
 static void step(void) {
   u32 pc = PC, b0, w; int len;
+  /* level-1 interrupt check (Xtensa takes interrupts between instructions) */
+  if (!halted && frc1_int_pending && (intenable & 1u) &&
+      ((ps & 0xFu) == 0) && !(ps & 0x10u)) {
+    eps1 = ps; epc1 = PC;
+    ps = (ps & ~0xFu) | 1u; ps |= 0x10u;      /* INTLEVEL=1, EXCM=1 */
+    PC = vecbase + 0x10u;                      /* level-1 vector */
+    return;
+  }
   if (pc >= IRAM_BASE && pc < IRAM_BASE + IRAM_SIZE) {
     u32 o = pc - IRAM_BASE; b0 = iram[o];
     if ((b0 & 0xF) >= 8) { w = b0 | ((u32)iram[o + 1] << 8); len = 2; }
@@ -302,6 +345,7 @@ static void wide(u32 w, u32 pc) {
       if (r == 0 && t == 0xC) { A[0] = (i32)(pc + 3); PC = (u32)A[s]; return; }   /* CALLX0 */
       if (r == 0 && t == 0x8) { PC = (u32)A[s]; return; }                          /* RET */
       if (r == 0 && t == 0xa) { PC = (u32)A[s]; return; }                          /* JX */
+      if (r == 3 && t == 0x1) { PC = epc1; ps = eps1; return; }                    /* RFI (level s) */
       if (r == 2 && (t == 0xC || t == 0x0 || t == 0x1)) return;                    /* MEMW/ISYNC/RSYNC */
       if (r == 0 && t == 0x0) { A[0] = (i32)(pc + 3); PC = (u32)A[s]; return; }    /* CALLX0 alias */
       trap(w, pc); return;
@@ -357,6 +401,12 @@ static void wide(u32 w, u32 pc) {
           u32 sr = (r << 4) | s; u32 v;
           if (sr == 234) v = cycles;                     /* CCOUNT */
           else if (sr == 3) v = (u32)SAR;                /* SAR */
+          else if (sr == 230) v = ps;                    /* PS */
+          else if (sr == 231) v = vecbase;               /* VECBASE */
+          else if (sr == 228) v = intenable;             /* INTENABLE */
+          else if (sr == 226) v = (u32)(frc1_int_pending ? 1u : 0u); /* INTERRUPT */
+          else if (sr == 177) v = epc1;                  /* EPC1 */
+          else if (sr == 232) v = exccause;              /* EXCCAUSE */
           else v = 0;
           A[t] = (i32)v; return;
         }
@@ -364,6 +414,10 @@ static void wide(u32 w, u32 pc) {
           u32 sr = (r << 4) | s;
           if (sr == 3) SAR = (int)(A[t] & 0x1F);
           else if (sr == 234) cycles = (u32)A[t];
+          else if (sr == 230) ps = (u32)A[t];            /* PS */
+          else if (sr == 231) vecbase = (u32)A[t];       /* VECBASE */
+          else if (sr == 228) intenable = (u32)A[t];     /* INTENABLE */
+          else if (sr == 177) epc1 = (u32)A[t];          /* EPC1 (rare) */
           return;
         }
         switch (op2) {
@@ -516,6 +570,9 @@ void sim_reset(void) {
   ps2_qw = ps2_qr = 0; ps2_nbits = 0; ps2_bitIdx = -1; ps2_tick = 0; ps2_gap = 0;
   frc1_load = frc1_ctrl = frc1_count = frc1_int = 0;
   frc2_load = frc2_ctrl = frc2_count = frc2_int = 0;
+  frc1_acc = frc2_acc = 0; frc1_int_pending = 0;
+  ps = 0; intenable = 0; vecbase = 0x40000000u;
+  epc1 = eps1 = exccause = excvaddr = 0;
   uart_clkdiv = 0;
   vgamon_reset();
   cpuReset();
@@ -553,7 +610,7 @@ u32 sim_run(int maxCycles) {
     if (ps2_bitIdx >= 0 || ps2_qw != ps2_qr || ps2_gap > 0) ps2Tick();
     else ps2_tick++;
     if (mon_on) vgamon_advance(gpio_out);
-    frc1_count++; frc2_count++;
+    timerTick();
   }
   return cycles;
 }

@@ -28,7 +28,7 @@
 #define CHR ddf_chr
 
 /* build/version tag shown on the title screen (bump on every change) */
-#define FWVER "BUILD R4  12-25"
+#define FWVER "BUILD R5  12-25"
 
 /* ---------------- constants ---------------- */
 #define BTN_A 0x80
@@ -107,10 +107,15 @@ static struct {
 
 static int held[2], latch[2];
 static unsigned char sprPal[4][4];
-static unsigned char linebuf[SW];
+static unsigned char *linebuf;                 /* -> current framebuffer row */
 static int curLine;
 
-static void small_delay(void){ for (volatile int i=0;i<6;i++) __asm__ volatile("nop"); }
+/* full-frame buffer: game writes it, the timer ISR scans it out */
+static unsigned char vga_fb[SH][SW];
+static volatile int vline;
+
+void isr_body(void);                           /* timer ISR body (see frame driver) */
+extern char _vectors[];                        /* interrupt vector table (start.S) */
 
 void* memcpy(void*d,const void*s,unsigned n){ unsigned char*dd=(unsigned char*)d; const unsigned char*ss=(const unsigned char*)s; while(n--)*dd++=*ss++; return d; }
 void* memset(void*d,int c,unsigned n){ unsigned char*dd=(unsigned char*)d; while(n--)*dd++=(unsigned char)c; return d; }
@@ -882,31 +887,67 @@ static void gameFrame(void){
     if(g.shake) g.shake--;
 }
 
+/* ---------------- VGA scan-out (timer ISR) ---------------- */
+#define FRC1_LOAD  (*(volatile unsigned*)0x60000600)
+#define FRC1_CTRL  (*(volatile unsigned*)0x60000608)
+#define FRC1_INT   (*(volatile unsigned*)0x6000060C)
+#define LINE_CYCLES 2560u
+#define LINES 525
+
+static inline unsigned rd_ccount(void){ unsigned c; __asm__ volatile("rsr.ccount %0":"=a"(c)); return c; }
+static inline void wait_cycles(unsigned n){ unsigned t=rd_ccount(); while((unsigned)(rd_ccount()-t)<n); }
+
+void isr_body(void){
+    FRC1_INT = 1;                                 /* clear FRC1 interrupt */
+    int l = vline;
+    if(l==490) GPIO_W1TC=(1u<<PIN_VS);            /* VSYNC negative pulse */
+    else if(l==492) GPIO_W1TS=(1u<<PIN_VS);
+    GPIO_W1TC=(1u<<PIN_HS);                       /* HSYNC low */
+    wait_cycles(160);                             /* ~2us sync width */
+    GPIO_W1TS=(1u<<PIN_HS);                       /* HSYNC high */
+    if(l<SH){
+        const unsigned char *p=vga_fb[l];
+        int x=0;
+        while(x<SW){                              /* unrolled pixel push */
+            unsigned a=p[x],b=p[x+1],c=p[x+2],d=p[x+3]; x+=4;
+            GPIO_OUT=SYNC_HI|(a<<PIN_R);
+            GPIO_OUT=SYNC_HI|(b<<PIN_R);
+            GPIO_OUT=SYNC_HI|(c<<PIN_R);
+            GPIO_OUT=SYNC_HI|(d<<PIN_R);
+        }
+        GPIO_OUT=SYNC_HI;
+    }
+    vline = (l+1<LINES) ? l+1 : 0;
+}
+
 int main(void){
     int x, y;
     GPIO_EN=(1u<<PIN_R)|(1u<<PIN_G)|(1u<<PIN_B)|(1u<<PIN_HS)|(1u<<PIN_VS);
     GPIO_OUT=SYNC_HI;
     initState();
 
+    /* install level-1 interrupt vector and start the scanline timer */
+    __asm__ volatile("wsr.vecbase %0" : : "a"(_vectors));
+    __asm__ volatile("wsr.ps %0" : : "a"(0));            /* INTLEVEL=0, EXCM=0 */
+    FRC1_LOAD=LINE_CYCLES;
+    FRC1_CTRL=0x40u|0x80u;                               /* div=1(/1), auto-reload, enable */
+    vline=0;
+    __asm__ volatile("wsr.intenable %0" : : "a"(1u));    /* enable CPU IRQ line 0 */
+
     for(;;){
-        gameFrame();
+        gameFrame();                                 /* compute game in the foreground */
         loadSprPal();
         if(scene==2 && g.gstate!=G_TITLE) loadSpriteHair();
         g.shx = g.shake? ((g.shake&2)?2:0) : 0;
 
-        GPIO_W1TC=(1u<<PIN_VS); small_delay(); GPIO_W1TS=(1u<<PIN_VS);
-        for(y=0;y<SH;y++){
+        for(y=0;y<SH;y++){                           /* render whole frame into fb */
             curLine=y;
+            linebuf=vga_fb[y];
             for(x=0;x<SW;x++) linebuf[x]=0;
             bgLine(y);
             if(scene==0){ const unsigned char fp[4]={0,0,0,7}; draw_title_sprites(); drawTextLine(FWVER,68,232,fp); }
             else if(scene==1) draw_select_sprites();
             else { drawHUD(); draw_all(); }
-            GPIO_W1TC=(1u<<PIN_HS); small_delay(); GPIO_W1TS=(1u<<PIN_HS);
-            for(x=0;x<SW;x++){
-                GPIO_OUT = SYNC_HI | ((unsigned)linebuf[x]<<PIN_R);
-                if((x&63)==0) ps2_poll();
-            }
         }
     }
     return 0;
