@@ -602,6 +602,7 @@ void sim_load(int n) {
 
 static int mon_on = 0;
 void sim_mon_set(int on) { mon_on = on; vgamon_set_enabled(on); }
+void sim_set_cpu_hz(int hz) { vgamon_set_cpu_hz((u32)hz); }
 
 u32 sim_run(int maxCycles) {
   u32 end = cycles + (u32)maxCycles;

@@ -14,6 +14,8 @@
 
 void      vgamon_reset(void);
 void      vgamon_set_enabled(int on);
+void      vgamon_set_cpu_hz(uint32_t hz);   /* CPU clock (default 80 MHz) */
+uint32_t  vgamon_cpu_hz(void);
 void      vgamon_advance(uint32_t gpio);   /* call once per CPU cycle */
 uint8_t  *vgamon_fb(void);                 /* 640x480 colour-index frame */
 int       vgamon_locked(void);

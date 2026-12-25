@@ -2,15 +2,19 @@
 
 Question asked: does the classic **scanline sprite engine** (compose each line
 *against the beam*, one small line buffer, game logic in V-blank — the plan Qwen
-outlined) beat the current engine on the *same* hardware (ESP8266 @ 80 MHz,
-VGA 320x240x8 bit-banged from GPIO, PS/2 keyboard)?
+outlined) beat the current engine on the *same* hardware (ESP8266, VGA 320x240x8
+bit-banged from GPIO, PS/2 keyboard) — at the default **80 MHz** clock *and* at
+the supported **160 MHz** overclock?
 
-Short answer: **no — not at 80 MHz, and the reason is arithmetic, not style.**
+Short answer: **no, at either clock, and the reason is arithmetic, not style.**
 Both engines do *exactly the same total work*; they differ only in **where** the
 per-line compose runs, and that decides whether the per-line timing can hold.
 
 All numbers below are measured in the strict simulator (`sim/sim.wasm`) on the
-**fight scene** (scene=2), 1 instruction = 1 cycle, monitor model active.
+**fight scene** (scene=2), 1 instruction = 1 cycle, monitor model active.  The
+monitor takes the CPU clock as a parameter (`sim_set_cpu_hz`), so 80 MHz and
+160 MHz are both modelled honestly (the 160 MHz firmware is the same source
+built with `LINE_CYCLES=5120`).
 
 ## The one number that decides everything
 
@@ -36,29 +40,46 @@ All numbers below are measured in the strict simulator (`sim/sim.wasm`) on the
 * **B2 — double-buffer race-the-beam (`ddfighter_beam2.c`)**: two line buffers;
   the ISR *pushes the line composed last time, then composes the NEXT line* (the
   faithful form of "compose next line in H-blank"); game logic in V-blank.
-* **B2 @160 MHz budget**: same code as B2 but `LINE_CYCLES=5120` (the doubled
-  budget a 160 MHz core gives; instruction counts / ISR lengths are unchanged).
+* **B2 @160 MHz**: same source as B2 built with `LINE_CYCLES=5120`, run with the
+  monitor clocked at 160 MHz (the honest version of the earlier "budget test").
 
-## Results (fight scene, 80 MHz)
+## Results (fight scene)
+
+### 80 MHz (default boot clock, scanline budget = 2560 cyc)
 
 | engine | ISR / active line | dominant HSYNC period | stable lines | on-screen image | game fps | `.bss` |
 |---|---|---|---|---|---|---|
-| **A** full-fb, ISR pushes | ~1044 | **2560 cyc (31.25 kHz)** | **99 %** | **clean, full** (x0..415 y17..240) | **56.0** | 92.7 KB |
-| **B** compose→push in ISR | ~4818 | 2560 / 4818 / 9988 (jumps) | 39 % | **broken** (only top HUD row) | 39.3 | 16.2 KB |
-| **B2** push→compose in ISR | ~4687 | 2560 / 4687 / 9857 (jumps) | 48 % | correct shape, unstable sync | 40.0 | 16.3 KB |
-| **B2 @160 MHz budget** | ~4687 | **5120 cyc** (= 31.25 kHz @160 MHz) | 79 % | correct | (budget test) | 16.3 KB |
+| **A** full-fb, ISR pushes | ~1044 | **2560 cyc (31.25 kHz)** | **99 %** | **clean, full** (x0..415 y17..240) | **55.6** | 92.7 KB |
+| **B** compose→push in ISR | ~4818 | 2560 / 4818 / 9988 (jumps) | 39 % | **broken** (only top HUD row) | 39.2 | 16.2 KB |
+| **B2** push→compose in ISR | ~4687 | 2560 / 4687 / 9857 (jumps) | 48 % | broken, unstable sync | 40.0 | 16.3 KB |
 
-* Engine A's HSYNC period is essentially always 2560 cyc — a rock-steady
-  31.25 kHz, which is why the monitor locks and the picture is whole.
-* Engine B/B2's active-line ISR (~4700 cyc) **exceeds the 2560 cyc line**, so the
-  timer's next tick is already pending when the ISR returns: the active lines
-  stretch to ~4700 cyc while the V-blank lines stay at 2560. The horizontal rate
-  therefore jumps between ~7.8 kHz and ~31 kHz. (The monitor model's `locked`
-  flag is a false positive here: it only evaluates the period at VSYNC, which is
-  preceded by a short V-blank line.)
-* Give the same code a 160 MHz budget (5120) and the ~4700-cyc ISR fits → the
-  timing becomes stable at 31.25 kHz and the picture is correct. **This is the
-  point Qwen's plan silently depends on: 160 MHz.**
+### 160 MHz (supported overclock, scanline budget = 5120 cyc)
+
+| engine | dominant HSYNC period | stable lines | on-screen image | game fps | `.bss` |
+|---|---|---|---|---|---|
+| **A** full-fb, ISR pushes | **5120 cyc (31.25 kHz)** | **99 %** | timing OK * | **146.8** | 92.7 KB |
+| **B** compose→push in ISR | 5120 cyc | 62 % | shifted | 56.4 | 16.2 KB |
+| **B2** push→compose in ISR | **5120 cyc (31.25 kHz)** | **74 %** | timing OK * | 56.8 | 16.3 KB |
+
+\* At 160 MHz the 320-pixel push (~6 µs) completes in ~1/4 of the 25 µs active
+window, so the picture is squeezed into the left of the 640-wide frame until the
+push is paced (delay between pixel writes) — a separate firmware change, not a
+timing failure.
+
+* **At 80 MHz** engine A's HSYNC period is essentially always 2560 cyc — a
+  rock-steady 31.25 kHz, which is why the monitor locks and the picture is whole.
+* At 80 MHz, B/B2's active-line ISR (~4700 cyc) **exceeds the 2560 cyc line**, so
+  the timer's next tick is already pending when the ISR returns: active lines
+  stretch to ~4700 cyc while V-blank lines stay at 2560, and the horizontal rate
+  jumps between ~7.8 kHz and ~31 kHz. (The monitor's `locked` flag is a false
+  positive there: it only evaluates the period at VSYNC, which is preceded by a
+  short V-blank line.)
+* **At 160 MHz** the budget doubles to 5120 and the beam ISR finally fits: B2
+  becomes stable at 31.25 kHz (74 % of lines; the rest are the heaviest sprite
+  rows). **This is the premise Qwen's plan silently depends on: 160 MHz.**
+* But **A at 160 MHz is strictly better**: 99 % stable, and it now has ~2.5x
+  headroom (146 fps of compute vs the 59.5 Hz display) because its ISR is only
+  ~1044 of the 5120-cycle line (~20 %, down from 41 % at 80 MHz).
 
 ## Why the fps is *lower* for the beam engine, not higher
 
@@ -75,7 +96,7 @@ clocked slower, not faster. Same work, worse timing.
 | RAM (`.bss`) | 92.7 KB (full frame + bgpack) | **16.3 KB** |
 | racing-the-beam constraint | none (compose in foreground) | ISR must fit one line |
 | works at 80 MHz | **yes (99 % stable)** | no (~4700 > 2560) |
-| works at 160 MHz | yes | yes (~4700 < 5120, 79 % stable) |
+| works at 160 MHz | **yes (99 % stable, ~2.5x headroom)** | yes (74 % stable) |
 | tearing | possible (fb written while scanned) | none (compose one line ahead) |
 | real-HW risk | ISR reads only DRAM framebuffer | ISR reads tile/game data → **flash-cache stalls can break the 2560-cyc deadline** |
 
@@ -87,46 +108,60 @@ clocked slower, not faster. Same work, worse timing.
    way to meet the deadline. Measured: A = 99 % stable / clean image / 56 fps,
    B/B2 = broken or unstable.
 2. **Qwen's plan is valid only at 160 MHz**, where the doubled budget (5120)
-   finally swallows the ~4700-cyc compose+push ISR. That is the hidden premise.
+   finally swallows the ~4700-cyc compose+push ISR (measured: B2 goes from 48 %
+   stable at 80 MHz to 74 % at 160 MHz, and locks). That is the hidden premise.
+   But **the same 160 MHz makes engine A strictly better** (99 % stable, 2.5x
+   headroom), so 160 MHz is a reason to give *A* more headroom, not to adopt B2.
 3. **The beam engine's only concrete win is RAM**: 16 KB vs 93 KB. If RAM were
    the binding constraint (it is not on the 8266 here), that would matter.
-4. Both engines hit the **same throughput ceiling** — the scan-out is an
-   irreducible ~41 % of the core; neither can beat the other on raw fps.
+4. Both engines hit the **same throughput ceiling** at 80 MHz — the scan-out is
+   an irreducible ~41 % of the core; neither can beat the other on raw fps. At
+   160 MHz that overhead halves (~20 %) for A because its ISR is short.
 5. On real silicon, Engine B2 is additionally fragile: its ISR must read tile /
-   palette data every line, and an ESP8266 flash-cache miss costs tens of µs —
-   fatal against a 32 µs line. Engine A's ISR reads only the DRAM frame buffer.
+   palette data every line, and at 160 MHz the flash still runs at 80 MHz, so a
+   cache miss costs **twice** as many CPU cycles — fatal against a 32 µs line.
+   Engine A's ISR reads only the DRAM frame buffer.
 
-**Recommendation: keep Engine A at 80 MHz. If 160 MHz is adopted, the beam
-engine becomes *possible* and saves ~76 KB of RAM, at the cost of a much tighter
-(and flash-sensitive) worst-case per-line deadline — but it buys no extra fps.**
+**Recommendation: keep Engine A at 80 MHz (already display-rate limited). If
+more headroom is wanted, clock the *same* engine A at 160 MHz (rock-steady timing
++ 2.5x spare) rather than switching to the beam engine, which at 160 MHz is both
+less stable and no faster.**
 
 ## Reproduce
 
 Artifacts stored next to this file (`firmware/src/`):
 
-* `engine_comparison.json` — the raw measurements (fps, cyc/gameframe, HSYNC
-  period histogram, monitor lock, image bbox, `.bss`).
-* `engine_A.png` / `engine_B.png` / `engine_B2.png` — the monitor output of each
-  engine at the fight (640x480): A is whole, B/B2 are broken/unstable.
+* `engine_comparison.json` — the raw measurements for **both clocks** (fps,
+  cyc/gameframe, HSYNC period histogram, monitor lock, image bbox, `.bss`).
+* `engine_A.png` / `engine_B.png` / `engine_B2.png` — the 80 MHz monitor output
+  of each engine at the fight (640x480): A is whole, B/B2 are broken/unstable.
 
 ```
 # The experiment sources are kept here for the record; they are NOT part of the
 # normal build (the beam builds break the timing, so they are not shipped).
-# Build them by hand if you want to reproduce:
+# Build the 80 MHz and 160 MHz bodies by hand:
 export PATH=/opt/xtensa/xtensa-lx106-elf/bin:$PATH
-for b in ddfighter_beam ddfighter_beam2; do
+for b in ddfighter ddfighter_beam ddfighter_beam2; do
   xtensa-lx106-elf-gcc -Os -mlongcalls -mtext-section-literals -ffreestanding \
     -nostdlib -Wall -I. -T linker.ld -o $b.elf start.S $b.c
-  python3 elf2image.py $b.elf $b.img
+  python3 elf2image.py $b.elf $b.img                       # 80 MHz (LINE_CYCLES=2560)
+  sed -e 's/#define LINE_CYCLES 2560u/#define LINE_CYCLES 5120u/' \
+      -e 's/wait_cycles(160)/wait_cycles(320)/' $b.c > ${b}_160.c
+  xtensa-lx106-elf-gcc -Os -mlongcalls -mtext-section-literals -ffreestanding \
+    -nostdlib -Wall -I. -T linker.ld -o ${b}_160.elf start.S ${b}_160.c
+  python3 elf2image.py ${b}_160.elf ${b}_160.img           # 160 MHz
 done
 bash firmware/src/build.sh            # builds the shipped (working) firmware
 
+# harness: set the modelled CPU clock before/after sim_init with
+#   esp.sim_set_cpu_hz(80e6 or 160e6)
 # symbol addresses (g / scene) per build, for the harness:
 #   A  ddfighter.img        g=0x3fffe854  scene=0x3fffe9f0   .bss 92660
 #   B  ddfighter_beam.img   g=0x3ffebd94  scene=0x3ffebf30   .bss 16180
 #   B2 ddfighter_beam2.img  g=0x3ffebed8  scene=0x3ffec074   .bss 16504
-node /tmp/opencode/beam_all.cjs     # fps + HSYNC-period histogram + image bbox
+node /tmp/opencode/mhz_compare.cjs  # 80 vs 160: fps + HSYNC-period histogram + bbox
 ```
 
-The histogram is the tell: Engine A shows a single spike at 2560 cyc; the beam
-engines show spikes at 2560 (V-blank lines) *and* ~4700/9900 (active lines).
+The histogram is the tell: Engine A shows a single spike at the line period
+(2560 cyc @80 MHz, 5120 cyc @160 MHz); the beam engines at 80 MHz show spikes at
+2560 (V-blank lines) *and* ~4700/9900 (overrunning active lines).

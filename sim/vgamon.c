@@ -8,8 +8,14 @@
  *   It "locks" only if the incoming H/V sync frequencies are in range. */
 #include "vgamon.h"
 
-#define CPU_HZ    80000000u
 #define PIXEL_HZ  25175000u              /* 640x480@60 pixel clock */
+
+/* CPU clock the firmware is running at (default = ESP8266 boot clock; set to
+ * 160000000 for an overclocked part).  The monitor keeps its own 25.175 MHz
+ * pixel clock, so this is what makes the model honour the real CPU rate. */
+static uint32_t cpu_hz = 80000000u;
+void vgamon_set_cpu_hz(uint32_t hz) { if (hz) cpu_hz = hz; }
+uint32_t vgamon_cpu_hz(void) { return cpu_hz; }
 
 #define H_ACTIVE  640
 #define H_FP      16
@@ -88,7 +94,7 @@ static void tick(uint32_t gpio) {
 void vgamon_advance(uint32_t gpio) {
     if (!enabled) return;
     acc += PIXEL_HZ;
-    if (acc >= CPU_HZ) { acc -= CPU_HZ; tick(gpio); }
+    if (acc >= cpu_hz) { acc -= cpu_hz; tick(gpio); }
 }
 
 uint8_t *vgamon_fb(void)     { return fb; }
