@@ -192,10 +192,10 @@ P._wide = function (w, pc, next, len) {
         case 6: if (((a[s] >>> t) & 1) === 0) this.pc = tgt; return;    // BBCI (bit=t)
         case 0xE: if (((a[s] >>> t) & 1) === 1) this.pc = tgt; return;  // BBSI (bit=t)
         case 0: if (((a[s] & a[t]) | 0) === 0) this.pc = tgt; return;   // BNONE
-        case 5: if (((a[s] & a[t]) | 0) !== 0) this.pc = tgt; return;   // BANY
+        case 8: if (((a[s] & a[t]) | 0) !== 0) this.pc = tgt; return;   // BANY
         case 4: if (((a[s] & a[t]) | 0) === (a[t] | 0)) this.pc = tgt; return; // BALL
-        case 8: if (((a[s] & a[t]) | 0) !== (a[t] | 0)) this.pc = tgt; return; // BNALL
-        case 0xC: if (((a[s] >>> (a[t] & 31)) & 1) === 0) this.pc = tgt; return; // BBC
+        case 0xC: if (((a[s] & a[t]) | 0) !== (a[t] | 0)) this.pc = tgt; return; // BNALL
+        case 5: if (((a[s] >>> (a[t] & 31)) & 1) === 0) this.pc = tgt; return; // BBC
         case 0xD: if (((a[s] >>> (a[t] & 31)) & 1) === 1) this.pc = tgt; return; // BBS
       }
       return this._trap("branch cond=" + cond, w, pc);
