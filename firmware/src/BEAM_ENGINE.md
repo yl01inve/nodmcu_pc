@@ -110,9 +110,18 @@ Artifacts stored next to this file (`firmware/src/`):
   engine at the fight (640x480): A is whole, B/B2 are broken/unstable.
 
 ```
-# A = committed engine, B/B2 = this experiment (build.sh also builds them)
-bash firmware/src/build.sh
-# symbol addresses (g / scene) per build:
+# The experiment sources are kept here for the record; they are NOT part of the
+# normal build (the beam builds break the timing, so they are not shipped).
+# Build them by hand if you want to reproduce:
+export PATH=/opt/xtensa/xtensa-lx106-elf/bin:$PATH
+for b in ddfighter_beam ddfighter_beam2; do
+  xtensa-lx106-elf-gcc -Os -mlongcalls -mtext-section-literals -ffreestanding \
+    -nostdlib -Wall -I. -T linker.ld -o $b.elf start.S $b.c
+  python3 elf2image.py $b.elf $b.img
+done
+bash firmware/src/build.sh            # builds the shipped (working) firmware
+
+# symbol addresses (g / scene) per build, for the harness:
 #   A  ddfighter.img        g=0x3fffe854  scene=0x3fffe9f0   .bss 92660
 #   B  ddfighter_beam.img   g=0x3ffebd94  scene=0x3ffebf30   .bss 16180
 #   B2 ddfighter_beam2.img  g=0x3ffebed8  scene=0x3ffec074   .bss 16504
