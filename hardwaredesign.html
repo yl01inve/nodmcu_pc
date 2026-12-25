@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NodeMCU PC - 硬體設計 (VGA + PS/2 + SD)</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#30363d;
+    --fg:#e6edf3; --muted:#9aa4b2; --accent:#58a6ff; --accent2:#3fb950;
+    --warn:#f0883e; --err:#f85149; --code:#0b0f14;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:"Segoe UI","Noto Sans TC",Tahoma,Arial,sans-serif;
+    line-height:1.7; font-size:15px;
+  }
+  header{
+    background:linear-gradient(120deg,#161b22,#1f6feb22);
+    border-bottom:1px solid var(--line); padding:22px 26px;
+  }
+  header h1{margin:0 0 4px; font-size:22px; letter-spacing:.5px;}
+  header p{margin:0; color:var(--muted); font-size:13px;}
+  nav{
+    position:sticky; top:0; z-index:20; background:var(--panel);
+    border-bottom:1px solid var(--line); padding:8px 16px; display:flex;
+    flex-wrap:wrap; gap:6px;
+  }
+  nav a{
+    color:var(--muted); text-decoration:none; font-size:13px;
+    padding:6px 12px; border-radius:6px; border:1px solid transparent;
+    transition:.15s;
+  }
+  nav a:hover{color:var(--fg); background:var(--panel2);}
+  nav a.active{color:#fff; background:#1f6feb; border-color:#1f6feb;}
+  main{max-width:1000px; margin:0 auto; padding:26px 20px 80px;}
+  section{margin-bottom:42px; scroll-margin-top:60px;}
+  section h2{
+    font-size:18px; border-left:4px solid var(--accent); padding-left:10px;
+    margin:0 0 14px;
+  }
+  section h3{font-size:15px; color:var(--accent2); margin:22px 0 8px;}
+  p{margin:8px 0;}
+  table{
+    width:100%; border-collapse:collapse; margin:12px 0;
+    background:var(--panel); border:1px solid var(--line); border-radius:8px;
+    overflow:hidden; font-size:13.5px;
+  }
+  th,td{padding:8px 10px; border-bottom:1px solid var(--line); text-align:left;
+    vertical-align:top;}
+  th{background:var(--panel2); color:var(--muted); font-weight:600;}
+  tr:last-child td{border-bottom:none;}
+  td code, p code, li code{
+    background:var(--code); border:1px solid var(--line); border-radius:4px;
+    padding:1px 5px; font-family:Consolas,Monaco,monospace; font-size:12.5px;
+    color:#79c0ff;
+  }
+  .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px;}
+  .card{
+    background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:14px 16px;
+  }
+  .card h4{margin:0 0 6px; font-size:14px; color:var(--accent);}
+  .card p{margin:4px 0; font-size:13px; color:var(--muted);}
+  .note{
+    border-left:4px solid var(--warn); background:#f0883e14;
+    padding:10px 14px; border-radius:0 8px 8px 0; margin:12px 0; font-size:13.5px;
+  }
+  .danger{border-left-color:var(--err); background:#f8514914;}
+  .ok{border-left-color:var(--accent2); background:#3fb95014;}
+  .tag{
+    display:inline-block; font-size:11px; padding:1px 8px; border-radius:999px;
+    border:1px solid var(--line); color:var(--muted); margin-right:4px;
+  }
+  .diagram{
+    background:var(--code); border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; overflow-x:auto; font-family:Consolas,Monaco,monospace;
+    font-size:12.5px; color:#9cdcfe; white-space:pre; line-height:1.5;
+  }
+  footer{color:var(--muted); font-size:12px; text-align:center;
+    border-top:1px solid var(--line); padding:18px;}
+  ul{margin:8px 0; padding-left:22px;}
+  li{margin:3px 0;}
+  .badge-ok{color:var(--accent2);}
+  .badge-no{color:var(--err);}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>NodeMCU PC — 硬體設計書</h1>
+  <p>ESP8266 NodeMCU · VGA (DE-15) 顯示 · PS/2 鍵盤 + PS/2 滑鼠 · SD 卡。純文字規格，打開即可檢視。</p>
+</header>
+
+<nav id="nav">
+  <a href="#overview">總覽</a>
+  <a href="#bom">材料清單</a>
+  <a href="#pinmap">腳位對應</a>
+  <a href="#vga">VGA</a>
+  <a href="#ps2">PS/2 鍵盤滑鼠</a>
+  <a href="#sd">SD 卡</a>
+  <a href="#expander">I/O 擴充</a>
+  <a href="#power">電源</a>
+  <a href="#notes">注意事項</a>
+</nav>
+
+<main>
+
+<!-- ================= OVERVIEW ================= -->
+<section id="overview">
+  <h2>1. 總覽</h2>
+  <p>本設計以 <strong>ESP8266 NodeMCU (ESP-12E/F)</strong> 為核心，外接一台「復古 PC」所需的三種周邊。因為 ESP8266 可用 GPIO 只有約 11 支，<strong>不足以同時驅動 VGA + 兩組 PS/2 + SD 卡</strong>，因此加入一顆 <strong>MCP23017 (I²C 16 埠 I/O 擴充)</strong> 來承擔低速周邊（PS/2 與 SD），把高速腳位留給 VGA。</p>
+
+  <div class="grid">
+    <div class="card">
+      <h4>顯示 VGA</h4>
+      <p>DE-15 母座，6-bit 色（2R/2G/2B = 64 色）電阻網路 DAC，目標 640×480。</p>
+      <p>腳位：8 支 GPIO（6 色 + HSYNC + VSYNC）。</p>
+    </div>
+    <div class="card">
+      <h4>PS/2 鍵盤 + 滑鼠</h4>
+      <p>兩組 Mini-DIN 6（紫色 = 鍵盤、綠色 = 滑鼠），各需 CLK + DATA。</p>
+      <p>掛在 MCP23017，開汲極 + 3.3V 上拉。</p>
+    </div>
+    <div class="card">
+      <h4>SD 卡</h4>
+      <p>SPI 模式，3.3V 供電（<strong>務必 3.3V</strong>）。</p>
+      <p>CS/SCK/MOSI/MISO 掛在 MCP23017。</p>
+    </div>
+    <div class="card">
+      <h4>I/O 擴充</h4>
+      <p>MCP23017，位址 <code>0x20</code>，I²C 400kHz。</p>
+      <p>提供 16 埠，放 PS/2(4) + SD(4) = 8 埠。</p>
+    </div>
+  </div>
+
+  <div class="note ok">
+    <strong>設計理念：</strong>高速訊號（VGA 時序）走 ESP8266 原生 GPIO 直接並列輸出；
+    低速、可容忍延遲的周邊（PS/2、SD）集中到 I²C 擴充晶片。這樣可避開 ESP8266 腳位不足的問題，且 VGA 不受 I²C 時脈拖累。
+  </div>
+</section>
+
+<!-- ================= BOM ================= -->
+<section id="bom">
+  <h2>2. 材料清單 (BOM)</h2>
+  <table>
+    <thead><tr><th>#</th><th>項目</th><th>規格</th><th>數量</th><th>備註</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>MCU 開發板</td><td>NodeMCU v3 / ESP-12E (ESP8266)</td><td>1</td><td>內建 3.3V LDO 與 USB-TTL</td></tr>
+      <tr><td>2</td><td>I/O 擴充</td><td>MCP23017 (DIP-28 / SOP-28)</td><td>1</td><td>I²C 16 埠</td></tr>
+      <tr><td>3</td><td>VGA 母座</td><td>DE-15 母 (PCB 焊板式)</td><td>1</td><td>輸出</td></tr>
+      <tr><td>4</td><td>PS/2 母座</td><td>Mini-DIN 6 母</td><td>2</td><td>紫(鍵盤) / 綠(滑鼠)</td></tr>
+      <tr><td>5</td><td>SD 模組</td><td>MicroSD / SD SPI 模組 (3.3V)</td><td>1</td><td>自帶 LDO 者仍建議確認 3.3V</td></tr>
+      <tr><td>6</td><td>電阻 (VGA DAC，每色)</td><td>470Ω (MSB) + 1kΩ (LSB)</td><td>各 3 支</td><td>共 6 支，1/4W</td></tr>
+      <tr><td>7</td><td>上拉電阻</td><td>4.7kΩ</td><td>4</td><td>PS/2 的 CLK/DATA 各一</td></tr>
+      <tr><td>8</td><td>上拉電阻 (I²C)</td><td>4.7kΩ</td><td>2</td><td>SDA / SCL</td></tr>
+      <tr><td>9</td><td>去耦電容</td><td>100nF 陶瓷</td><td>3</td><td>MCP23017 / SD / NodeMCU</td></tr>
+      <tr><td>10</td><td>電源</td><td>5V (USB) 或 外部 5V</td><td>1</td><td>PS/2 需 5V</td></tr>
+      <tr><td>11</td><td>萬用板 + 排針</td><td>—</td><td>—</td><td>或自洗 PCB</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ================= PIN MAP ================= -->
+<section id="pinmap">
+  <h2>3. 腳位對應表 (Pin Map)</h2>
+
+  <h3>3.1 ESP8266 NodeMCU 直接使用</h3>
+  <table>
+    <thead><tr><th>NodeMCU 標示</th><th>GPIO</th><th>訊號</th><th>連到</th><th>備註</th></tr></thead>
+    <tbody>
+      <tr><td>D1</td><td>GPIO5</td><td>I²C SCL</td><td>MCP23017 pin 12</td><td>加 4.7k 上拉</td></tr>
+      <tr><td>D2</td><td>GPIO4</td><td>I²C SDA</td><td>MCP23017 pin 13</td><td>加 4.7k 上拉</td></tr>
+      <tr><td>D5</td><td>GPIO14</td><td>VGA HSYNC</td><td>DE-15 pin 13</td><td>水平同步</td></tr>
+      <tr><td>D6</td><td>GPIO12</td><td>VGA VSYNC</td><td>DE-15 pin 14</td><td>垂直同步</td></tr>
+      <tr><td>D0</td><td>GPIO16</td><td>VGA R0 (LSB)</td><td>紅 DAC 1kΩ</td><td>—</td></tr>
+      <tr><td>D3</td><td>GPIO0</td><td>VGA R1 (MSB)</td><td>紅 DAC 470Ω</td><td><span class="badge-no">開機腳</span>見注意事項</td></tr>
+      <tr><td>D4</td><td>GPIO2</td><td>VGA G0 (LSB)</td><td>綠 DAC 1kΩ</td><td><span class="badge-no">開機腳</span></td></tr>
+      <tr><td>D8</td><td>GPIO15</td><td>VGA G1 (MSB)</td><td>綠 DAC 470Ω</td><td><span class="badge-no">開機腳</span>需下拉</td></tr>
+      <tr><td>D7</td><td>GPIO13</td><td>VGA B0 (LSB)</td><td>藍 DAC 1kΩ</td><td>—</td></tr>
+      <tr><td>D9</td><td>GPIO3 (RX)</td><td>VGA B1 (MSB)</td><td>藍 DAC 470Ω</td><td>佔用 UART RX</td></tr>
+      <tr><td>D10</td><td>GPIO1 (TX)</td><td>保留 / 序列 TX</td><td>燒錄用</td><td>勿接周邊</td></tr>
+    </tbody>
+  </table>
+
+  <h3>3.2 MCP23017 埠分配</h3>
+  <table>
+    <thead><tr><th>MCP 腳</th><th>埠</th><th>訊號</th><th>連到</th></tr></thead>
+    <tbody>
+      <tr><td>21</td><td>GPA0</td><td>PS/2 鍵盤 CLK</td><td>紫座 pin 5</td></tr>
+      <tr><td>22</td><td>GPA1</td><td>PS/2 鍵盤 DATA</td><td>紫座 pin 1</td></tr>
+      <tr><td>23</td><td>GPA2</td><td>PS/2 滑鼠 CLK</td><td>綠座 pin 5</td></tr>
+      <tr><td>24</td><td>GPA3</td><td>PS/2 滑鼠 DATA</td><td>綠座 pin 1</td></tr>
+      <tr><td>25</td><td>GPA4</td><td>SD CS</td><td>SD pin 1 (CS)</td></tr>
+      <tr><td>26</td><td>GPA5</td><td>SD SCK</td><td>SD pin 5 (CLK)</td></tr>
+      <tr><td>27</td><td>GPA6</td><td>SD MOSI (DI)</td><td>SD pin 2 (CMD)</td></tr>
+      <tr><td>28</td><td>GPA7</td><td>SD MISO (DO)</td><td>SD pin 7 (DAT0)</td></tr>
+      <tr><td>1..8</td><td>GPB0..7</td><td>保留</td><td>擴充用 / 蜂鳴器 / LED</td></tr>
+      <tr><td>20</td><td>INTA</td><td>(選用) 中斷</td><td>可接 ESP8266 D0? 已佔用→不接</td></tr>
+    </tbody>
+  </table>
+
+  <h3>3.3 MCP23017 組態</h3>
+  <table>
+    <thead><tr><th>MCP 腳</th><th>名稱</th><th>接法</th></tr></thead>
+    <tbody>
+      <tr><td>9</td><td>VDD</td><td>+3.3V (加 100nF 去耦)</td></tr>
+      <tr><td>10</td><td>VSS</td><td>GND</td></tr>
+      <tr><td>11</td><td>VSS</td><td>GND</td></tr>
+      <tr><td>12</td><td>SCL</td><td>ESP8266 D1 (GPIO5)</td></tr>
+      <tr><td>13</td><td>SDA</td><td>ESP8266 D2 (GPIO4)</td></tr>
+      <tr><td>14</td><td>NC</td><td>不接</td></tr>
+      <tr><td>15</td><td>A0</td><td>GND → 位址 0x20</td></tr>
+      <tr><td>16</td><td>A1</td><td>GND</td></tr>
+      <tr><td>17</td><td>A2</td><td>GND</td></tr>
+      <tr><td>18</td><td>!RESET</td><td>經 10k 上拉到 +3.3V</td></tr>
+      <tr><td>19</td><td>INTB</td><td>不接</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ================= VGA ================= -->
+<section id="vga">
+  <h2>4. VGA 顯示 (DE-15)</h2>
+
+  <h3>4.1 DE-15 母座腳位定義</h3>
+  <table>
+    <thead><tr><th>腳</th><th>訊號</th><th>本設計接法</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Red</td><td>紅色 DAC 輸出</td></tr>
+      <tr><td>2</td><td>Green</td><td>綠色 DAC 輸出</td></tr>
+      <tr><td>3</td><td>Blue</td><td>藍色 DAC 輸出</td></tr>
+      <tr><td>4</td><td>ID2</td><td>不接</td></tr>
+      <tr><td>5</td><td>GND</td><td>GND</td></tr>
+      <tr><td>6</td><td>Red GND</td><td>GND（接 DAC 地參考）</td></tr>
+      <tr><td>7</td><td>Green GND</td><td>GND</td></tr>
+      <tr><td>8</td><td>Blue GND</td><td>GND</td></tr>
+      <tr><td>9</td><td>+5V</td><td>不接（本設計不自 VGA 取電）</td></tr>
+      <tr><td>10</td><td>Sync GND</td><td>GND</td></tr>
+      <tr><td>11</td><td>ID0</td><td>不接</td></tr>
+      <tr><td>12</td><td>ID1/SDA</td><td>不接</td></tr>
+      <tr><td>13</td><td>HSYNC</td><td>ESP8266 GPIO14 (D5)</td></tr>
+      <tr><td>14</td><td>VSYNC</td><td>ESP8266 GPIO12 (D6)</td></tr>
+      <tr><td>15</td><td>ID3/SCL</td><td>不接</td></tr>
+    </tbody>
+  </table>
+
+  <h3>4.2 6-bit 電阻網路 DAC (每色 2 bit)</h3>
+  <p>每條顏色線用兩支電阻做成加權式 DAC，兩支都接到同一支 VGA 顏色腳；VGA 端本身有 75Ω 對地電阻（標準），即為分壓負載。</p>
+  <div class="diagram">
+  ESP8266 腳位           電阻               VGA 腳
+  ----------------------------------------------------
+  R1 (GPIO0,  MSB) --[ 470Ω ]--+---> DE-15 pin 1  (Red)
+  R0 (GPIO16, LSB) --[ 1kΩ  ]--+
+
+  G1 (GPIO15, MSB) --[ 470Ω ]--+---> DE-15 pin 2  (Green)
+  G0 (GPIO2,  LSB) --[ 1kΩ  ]--+
+
+  B1 (GPIO3,  MSB) --[ 470Ω ]--+---> DE-15 pin 3  (Blue)
+  B0 (GPIO13, LSB) --[ 1kΩ  ]--+
+
+  HSYNC (GPIO14) -------------------> DE-15 pin 13
+  VSYNC (GPIO12) -------------------> DE-15 pin 14
+  GND     ---------------------------> DE-15 pin 5,6,7,8,10
+  </div>
+
+  <table>
+    <thead><tr><th>組合 (MSB,LSB)</th><th>顏色強度</th></tr></thead>
+    <tbody>
+      <tr><td>0,0</td><td>關</td></tr>
+      <tr><td>0,1</td><td>約 1/3</td></tr>
+      <tr><td>1,0</td><td>約 2/3</td></tr>
+      <tr><td>1,1</td><td>全亮 (約 0.63V)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="note">
+    <strong>電阻值說明：</strong>2-bit 加權 DAC 可用 <code>MSB=470Ω、LSB=1kΩ</code>（約 1:2 比例）。
+    輸出電壓約 <code>0.23V / 0.45V / 0.63V</code>，對應灰階三段，肉眼可接受。想要更標準的 0.7V 滿刻度可改用 <code>430Ω / 910Ω</code>。
+  </div>
+  <div class="note danger">
+    <strong>顏色互相負載：</strong>三色同時輸出時，三組電阻在 VGA 接頭端會互相並聯，顏色會略暗。這是所有簡易電阻 DAC 的通病；可接受，或改用視訊 DAC 晶片 (如 ADV7125)。
+  </div>
+</section>
+
+<!-- ================= PS/2 ================= -->
+<section id="ps2">
+  <h2>5. PS/2 鍵盤與滑鼠</h2>
+  <p>鍵盤與滑鼠各自獨立一個 Mini-DIN 6 母座，電氣完全相同，走同一種時序（時脈 + 資料），只是 MCP23017 上的埠不同。</p>
+
+  <h3>5.1 Mini-DIN 6 腳位</h3>
+  <table>
+    <thead><tr><th>腳</th><th>訊號</th><th>鍵盤 (紫)</th><th>滑鼠 (綠)</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>DATA</td><td>GPA1 (MCP pin 22)</td><td>GPA3 (MCP pin 24)</td></tr>
+      <tr><td>2</td><td>NC</td><td>不接</td><td>不接</td></tr>
+      <tr><td>3</td><td>GND</td><td>GND</td><td>GND</td></tr>
+      <tr><td>4</td><td>+5V</td><td>+5V (VU)</td><td>+5V (VU)</td></tr>
+      <tr><td>5</td><td>CLK</td><td>GPA0 (MCP pin 21)</td><td>GPA2 (MCP pin 23)</td></tr>
+      <tr><td>6</td><td>NC</td><td>不接</td><td>不接</td></tr>
+    </tbody>
+  </table>
+
+  <h3>5.2 上拉電阻</h3>
+  <p>PS/2 是「開汲極 (open-collector)」匯流排，CLK 與 DATA 都必須各接一顆上拉電阻到 <strong>3.3V</strong>（不是 5V，因為 MCP23017 為 3.3V 元件）。</p>
+  <div class="diagram">
+  +3.3V
+    |
+  4.7kΩ   4.7kΩ   4.7kΩ   4.7kΩ
+    |       |       |       |
+  KBD-CLK KBD-DATA MOU-CLK MOU-DATA
+    |       |       |       |
+  GPA0    GPA1    GPA2    GPA3   (MCP23017)
+  </div>
+  <div class="note">
+    PS/2 裝置端通常以 5V 驅動開汲極電晶體，本設計把上拉放在 3.3V 是為了保護 MCP23017；
+    多數 PS/2 裝置可正常判讀。若某裝置不穩，可加一顆雙向位準轉換 (TXS0108) 或用 5V 上拉 + 串聯保護。
+  </div>
+</section>
+
+<!-- ================= SD ================= -->
+<section id="sd">
+  <h2>6. SD 卡 (SPI 模式)</h2>
+  <p>SD 卡在 SPI 模式只需 4 條線。因為腳位不足，SCK/MOSI/MISO/CS 全接到 MCP23017，以軟體模擬 SPI（低速，足以讀寫檔案）。</p>
+
+  <h3>6.1 SD 卡腳位 (SPI 模式)</h3>
+  <table>
+    <thead><tr><th>SD 腳</th><th>名稱 (SPI)</th><th>名稱 (SD)</th><th>連到</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>CS</td><td>DAT3</td><td>MCP GPA4</td></tr>
+      <tr><td>2</td><td>MOSI</td><td>CMD (DI)</td><td>MCP GPA6</td></tr>
+      <tr><td>3</td><td>VSS</td><td>GND</td><td>GND</td></tr>
+      <tr><td>4</td><td>VDD</td><td>+3.3V</td><td>+3.3V (加 100nF)</td></tr>
+      <tr><td>5</td><td>SCK</td><td>CLK</td><td>MCP GPA5</td></tr>
+      <tr><td>6</td><td>VSS</td><td>GND</td><td>GND</td></tr>
+      <tr><td>7</td><td>MISO</td><td>DAT0 (DO)</td><td>MCP GPA7</td></tr>
+      <tr><td>8</td><td>NC</td><td>DAT1</td><td>不接 (或上拉到 3.3V)</td></tr>
+    </tbody>
+  </table>
+
+  <div class="note danger">
+    <strong>電壓：</strong>SD 卡為 3.3V 元件，<span class="badge-no">絕對不可 5V 供電</span>。
+    市售藍色「SD 模組」多為 3.3V LDO 輸入 5V，若直接用裸卡請務必接 3.3V。
+  </div>
+  <div class="note">
+    <strong>CS 上拉：</strong>建議 CS (GPA4) 對 3.3V 加 10k 上拉，避免開機瞬間匯流排浮動造成誤動作。
+  </div>
+</section>
+
+<!-- ================= EXPANDER ================= -->
+<section id="expander">
+  <h2>7. I/O 擴充晶片 MCP23017</h2>
+  <div class="diagram">
+        ESP8266 (NodeMCU)
+         D1 (GPIO5) SCL ----+---- SCL (pin12) MCP23017
+         D2 (GPIO4) SDA ----+---- SDA (pin13)
+                            |
+                         4.7k x2 上拉到 +3.3V
+
+        MCP23017:
+          VDD  (9)  -> +3.3V (+100nF)
+          VSS  (10,11) -> GND
+          A0,A1,A2 (15,16,17) -> GND     => I2C 位址 0x20
+          !RESET (18) -> 10k 上拉至 +3.3V
+          GPA0..GPA7 (21..28) -> PS/2 x4 + SD x4
+          GPB0..GPB7 (1..8)   -> 備用
+  </div>
+  <p><span class="tag">I²C 位址 0x20</span><span class="tag">3.3V 供電</span><span class="tag">16 埠</span></p>
+</section>
+
+<!-- ================= POWER ================= -->
+<section id="power">
+  <h2>8. 電源設計</h2>
+  <table>
+    <thead><tr><th>電源域</th><th>來源</th><th>供給對象</th></tr></thead>
+    <tbody>
+      <tr><td>+5V</td><td>USB 或外部 5V 輸入 (VU pin)</td><td>PS/2 鍵盤、PS/2 滑鼠</td></tr>
+      <tr><td>+3.3V</td><td>NodeMCU 板上 LDO (由 5V 降壓)</td><td>ESP8266、MCP23017、SD 卡</td></tr>
+      <tr><td>GND</td><td>共用接地</td><td>全部模組共地</td></tr>
+    </tbody>
+  </table>
+  <div class="note">
+    <strong>電流預算：</strong>ESP8266 峰值約 300mA、SD 讀寫約 100mA、MCP23017 &lt;10mA、PS/2 各約 100mA。
+    NodeMCU 板上 AMS1117 約可供 800mA–1A，總和足夠；若同時接大電流周邊，建議外部 5V/2A 電源。
+  </div>
+  <div class="note danger">
+    <strong>務必共地：</strong>VGA、PS/2、SD、MCP23017、NodeMCU 的所有 GND 必須連在一起，否則訊號無參考準位。
+  </div>
+</section>
+
+<!-- ================= NOTES ================= -->
+<section id="notes">
+  <h2>9. 注意事項與風險</h2>
+
+  <h3>9.1 ESP8266 開機腳位衝突</h3>
+  <p>ESP8266 以下腳位在開機瞬間有固定準位要求：</p>
+  <ul>
+    <li><code>GPIO0</code>：開機需為 <strong>HIGH</strong>（本設計當 VGA R1）→ DAC 電阻到 75Ω 負載可能拉低，需確認開機不被拉低，必要時加 10k 上拉。</li>
+    <li><code>GPIO2</code>：開機需為 <strong>HIGH</strong>（VGA G0）→ 同上加 10k 上拉。</li>
+    <li><code>GPIO15</code>：開機需為 <strong>LOW</strong>（VGA G1）→ 需 10k 下拉到 GND。</li>
+  </ul>
+  <div class="note danger">
+    這是本設計最大的風險點：VGA DAC 接到開機腳位，可能導致無法正常開機或進入燒錄模式。
+    對策：DAC 電阻值不要太小、加外部上/下拉，或改用「方案 B」（見下）避開開機腳。
+  </div>
+
+  <h3>9.2 方案 B：只用安全腳位 (8 色)</h3>
+  <p>若開機不穩，可把色彩降到 <strong>每色 1 bit（8 色）</strong>，全部改用非開機腳位：</p>
+  <table>
+    <thead><tr><th>訊號</th><th>GPIO</th></tr></thead>
+    <tbody>
+      <tr><td>HSYNC</td><td>GPIO14 (D5)</td></tr>
+      <tr><td>VSYNC</td><td>GPIO12 (D6)</td></tr>
+      <tr><td>R</td><td>GPIO13 (D7, 串 470Ω)</td></tr>
+      <tr><td>G</td><td>GPIO16 (D0, 串 470Ω)</td></tr>
+      <tr><td>B</td><td>GPIO3 (D9/RX, 串 470Ω)</td></tr>
+      <tr><td>I²C SCL/SDA</td><td>GPIO5 (D1) / GPIO4 (D2)</td></tr>
+    </tbody>
+  </table>
+  <p>此方案完全不動用 GPIO0/2/15，開機最穩定，缺點是只有 8 色。</p>
+
+  <h3>9.3 其他</h3>
+  <ul>
+    <li><strong>GPIO3 (RX)</strong> 被 VGA B1 佔用後，序列埠只剩 TX 可輸出，燒錄時需拔除該腳或改用 OTA。</li>
+    <li><strong>GPIO6–11</strong> 已接 SPI Flash，<span class="badge-no">不可使用</span>。</li>
+    <li><strong>A0</strong> 為 ADC 專用，本設計未使用。</li>
+    <li><strong>SD 走 MCP23017</strong> 為軟體 SPI，時脈受限，讀寫速度慢，適合存放設定/小檔。</li>
+    <li><strong>VGA 時序</strong>對 GPIO 反應速度要求高，擴充晶片無法勝任，故 VGA 必須直連 GPIO。</li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  NodeMCU PC — Hardware Design v1.0 · 純文字規格書 · 檔案：nodmcu_pc/hardwaredesign.html
+</footer>
+
+<script>
+(function(){
+  var links = Array.prototype.slice.call(document.querySelectorAll("#nav a"));
+  var sections = links.map(function(a){
+    return document.querySelector(a.getAttribute("href"));
+  });
+
+  function onScroll(){
+    var pos = window.scrollY + 80;
+    var idx = 0;
+    for (var i=0;i<sections.length;i++){
+      if (sections[i] && sections[i].offsetTop <= pos) idx = i;
+    }
+    links.forEach(function(a,i){ a.classList.toggle("active", i===idx); });
+  }
+  window.addEventListener("scroll", onScroll, {passive:true});
+  onScroll();
+
+  // 平滑捲動
+  links.forEach(function(a){
+    a.addEventListener("click", function(e){
+      var el = document.querySelector(a.getAttribute("href"));
+      if (el){ e.preventDefault(); el.scrollIntoView({behavior:"smooth"}); history.replaceState(null,"",a.getAttribute("href")); }
+    });
+  });
+})();
+</script>
+</body>
+</html>
