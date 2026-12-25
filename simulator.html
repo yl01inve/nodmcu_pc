@@ -169,19 +169,20 @@
       <div class="panel" style="margin-top:18px;">
         <h2>韌體上傳 / 燒錄（Firmware）</h2>
         <div class="drop" id="drop">
-          拖放韌體檔（<code>.js</code>）到此，或
-          <label class="pick">選擇韌體檔<input type="file" id="fwFile" accept=".js,.fw,.txt" hidden></label>
+          拖放韌體映像（<code>.bin</code> / <code>.img</code>）到此，或
+          <label class="pick">選擇韌體映像<input type="file" id="fwFile" accept=".bin,.img" hidden></label>
         </div>
         <div class="fwrow">
           <select id="fwSelect"><option value="">載入範例韌體…</option></select>
-          <button id="btnMonitor">回復內建 monitor</button>
+          <button id="btnMonitor">重新載入內建 BIOS</button>
           <button id="btnFwReset">重跑目前韌體</button>
         </div>
-        <div id="fwStatus">目前韌體：內建 monitor（BIOS）</div>
+        <div id="fwStatus">目前韌體：載入中…</div>
         <p class="mini" style="margin:8px 0 0;">
-          上傳的韌體會即時「燒錄」到模擬的 ESP8266 並接管畫面與鍵盤。
-          韌體為 JS，接收一個 <code>api</code> 物件，可設定 <code>api.onReset / api.onKey / api.onFrame</code>。
-          範例見 repo 的 <code>firmware/</code> 目錄。
+          上傳的是<b>真實 ESP8266 機器碼映像</b>（0xE9 開頭），由內建的
+          <b>Xtensa LX106 指令集解譯器</b>逐條執行（非 JS 示範程式）。
+          韌體透過 GPIO 直接驅動 VGA 與讀取 PS/2，等同把機器碼燒進真晶片。
+          原始碼與建置腳本見 repo 的 <code>firmware/src/</code>。
         </p>
       </div>
     </div>
@@ -217,14 +218,16 @@
       <div class="panel" style="margin-top:18px;">
         <h2>模擬器說明</h2>
         <p class="mini" style="margin:0 0 8px;">
-          本頁只存在於硬體設計書（<code>hardwaredesign.html</code>）所述的硬體：
-          3-bit 電阻 DAC + 獨立同步、PS/2 直連中斷腳。原始 repo（經 git 查證）僅有硬體文件、
-          <b>並無任何韌體／示範程式</b>，因此此處的韌體（文字模式 monitor 與內建 flash 檔案系統）
-          屬模擬器的一部分，用來驅動這套硬體。
+          <b>嚴格 CPU 層級模擬</b>：內建 <b>Xtensa LX106 指令集解譯器</b>（真實 16/24-bit 機器碼，
+          無高階取巧），以及 ESP8266 的 DRAM/IRAM/映像載入、GPIO、FRC 計時器與 UART。
+          畫面與鍵盤皆由執行中的<b>真實韌體機器碼</b>經 GPIO 驅動，用來驗證
+          <code>hardwaredesign.html</code> 所述的硬體：3-bit DAC + 獨立同步、PS/2 直連。
         </p>
         <div class="note">
-          嚴格模擬重點：鍵盤輸入以真正的 <b>PS/2 Set-2 協定</b>（start/8 data/odd parity/stop，
-          CLK 下降緣取樣）逐位元送給 ESP8266；畫面為 <b>8 色</b>（R/G/B 各 1 bit）。
+          驗證重點：鍵盤以真正的 <b>PS/2 Set-2 協定</b>（start/8 data/odd parity/stop）逐位元送上
+          CLK=GPIO0 / DATA=GPIO2，由韌體取樣解碼；畫面為 <b>8 色</b>（GPIO13/14/15 = R/G/B），
+          HSYNC=GPIO5 / VSYNC=GPIO4。內建 BIOS 是最上層的 <code>firmware/src/bios.c</code>，
+          以 <code>xtensa-lx106-elf-gcc</code> 編譯成真實 <code>0xE9</code> 映像後載入執行。
         </div>
       </div>
     </div>
@@ -236,6 +239,9 @@
   </footer>
 </div>
 
+<!-- 嚴格 CPU 層級模擬：Xtensa LX106 解譯器 + ESP8266 周邊（GPIO/計時器/UART） -->
+<script src="sim/xtensa.js"></script>
+<script src="sim/esp8266.js"></script>
 <script>
 "use strict";
 (function(){
@@ -302,51 +308,8 @@ VGA.prototype.present = function(){
 };
 
 /* =========================================================================
-   2. PS/2 匯流排（open-drain 開汲極）與鍵盤裝置
-   ========================================================================= */
-function PS2Bus(onEdge){
-  this.devClk=false; this.devData=false;      /* true = 拉低 */
-  this.hostClk=false; this.hostData=false;
-  this.onEdge=onEdge;
-}
-Object.defineProperty(PS2Bus.prototype,"clk",{get:function(){return (this.devClk||this.hostClk)?0:1;}});
-Object.defineProperty(PS2Bus.prototype,"data",{get:function(){return (this.devData||this.hostData)?0:1;}});
-PS2Bus.prototype.setDev=function(clk,data){   /* 參數為邏輯準位 1=High, 0=Low */
-  var oc=this.clk, od=this.data;
-  this.devClk=!clk; this.devData=!data;        /* 開汲極：拉低 */
-  if(this.clk!==oc) this.onEdge("clk",oc,this.clk);
-  if(this.data!==od) this.onEdge("data",od,this.data);
-};
-
-/* PS/2 鍵盤裝置：把位元組以 Set-2 幀（start/8data/odd parity/stop）逐位元推上匯流排 */
-function PS2Keyboard(bus){ this.bus=bus; this.queue=[]; this.frame=null; this.pos=0; this.lastByte=null; }
-PS2Keyboard.prototype.send=function(codes){
-  if(!Array.isArray(codes)) codes=[codes];
-  for(var i=0;i<codes.length;i++) this.queue.push(codes[i]&0xFF);
-};
-PS2Keyboard.prototype.busy=function(){ return !!this.frame || this.queue.length>0; };
-PS2Keyboard.prototype.step=function(){
-  if(!this.frame){
-    if(this.queue.length===0) return false;
-    var byte=this.queue.shift(); this.lastByte=byte;
-    var bits=[0], ones=0;
-    for(var i=0;i<8;i++){ var b=(byte>>i)&1; bits.push(b); ones+=b; }
-    bits.push(ones%2===0?1:0);   /* 奇同位 */
-    bits.push(1);                /* stop */
-    this.frame=bits; this.pos=0;
-  }
-  var bit=this.frame[this.pos];
-  var bus=this.bus;
-  bus.setDev(1,bit);   /* CLK 高、先放好 DATA */
-  bus.setDev(0,bit);   /* CLK 下降緣 → 主機取樣 */
-  bus.setDev(1,bit);   /* CLK 上升緣 */
-  this.pos++;
-  if(this.pos>=this.frame.length){ this.frame=null; }
-  return true;
-};
-
-/* =========================================================================
-   3. 掃描碼表（PS/2 Set-2）— by KeyboardEvent.code
+   2. PS/2 掃描碼表（Set-2）— 實際解碼在 ESP8266 韌體內以 GPIO 取樣；
+      此表供虛擬鍵盤送碼與面板顯示使用。
    ========================================================================= */
 var SCAN = {
   "Digit1":{m:[0x16],n:"1",s:"!",d:"1"},"Digit2":{m:[0x1E],n:"2",s:"@",d:"2"},
@@ -408,319 +371,140 @@ var WIDE = {Backspace:2,Tab:2,CapsLock:2,ShiftLeft:2,ShiftRight:2,Enter:2,Space:
   ControlLeft:1.6,AltLeft:1.6,AltRight:1.6};
 
 /* =========================================================================
-   4. 應用程式：內建 monitor（BIOS/文字模式）
+   4. 系統整合：嚴格 CPU 層級模擬
+      — 執行真實 ESP8266 機器碼（.bin/.img，0xE9 映像）
+      — VGA 由 GPIO13/14/15 + HSYNC/VSYNC 逐像素驅動
+      — PS/2 鍵盤由 GPIO0/GPIO2 以掃描方式讀入（解碼在韌體內）
    ========================================================================= */
-function Monitor(vga){ this.vga=vga; }
-Monitor.prototype.reset=function(){
-  this.lines=[]; this.input=""; this.prompt="NODMCU> "; this.color=7;
-  var F=this;
-  ["NodeMCU PC  BIOS  v1.0",
-   "ESP8266 @ 80MHz  VGA 8-COLOR  40x15",
-   "PS/2 KEYBOARD ....... OK",
-   "INTERNAL FLASH ...... OK  0.6K FREE",
-   ""].forEach(function(l){ F.color=7; F.w(l); });
-  F.color=2; F.w("SYSTEM READY."); F.color=7; F.w("");
-};
-Monitor.prototype.w=function(text,color){ this.lines.push({t:String(text), c:(color==null?this.color:color)}); };
-Monitor.prototype.enter=function(){
-  this.lines.push({t:this.prompt+this.input, c:7});
-  this.runCommand(this.input); this.input="";
-};
-Monitor.prototype.backspace=function(){ if(this.input.length) this.input=this.input.slice(0,-1); };
-Monitor.prototype.text=function(ch){ if(this.input.length<COLS-this.prompt.length) this.input+=ch; };
-Monitor.prototype.key=function(ev){
-  if(!ev.make) return;
-  var ch=ev.ch;
-  if(ch==="\n") this.enter();
-  else if(ch==="\b") this.backspace();
-  else if(ch==="\t") this.text("    ");
-  else if(ch && ch.length===1) this.text(ch);
-};
-Monitor.prototype.runCommand=function(raw){
-  var F=this, s=raw.trim(), parts=s.split(/\s+/), cmd=(parts[0]||"").toUpperCase(), arg=parts.slice(1).join(" ");
-  if(!s) return;
-  switch(cmd){
-    case "HELP":
-      ["HELP     顯示指令","CLS      清除畫面","VER      版本","COLOR n  設定顏色 0-7",
-       "DIR      列出內建 flash 檔案","TYPE f   顯示檔案內容","ECHO s   輸出文字",
-       "PIN      顯示腳位映射","MEM      記憶體資訊","FW       顯示韌體上傳說明"].forEach(function(l){F.color=3;F.w(l);});
-      F.color=7; break;
-    case "CLS": case "CLEAR": this.lines=[]; break;
-    case "VER": this.color=6; this.w("NodeMCU PC  v1.0 (8-color VGA, PS2 KB)"); this.color=7; break;
-    case "COLOR":
-      var n=parseInt(arg,10);
-      if(isNaN(n)||n<0||n>7){ this.color=1; this.w("COLOR: 需為 0-7"); this.color=7; }
-      else { this.color=n; this.w("COLOR = "+n); }
-      break;
-    case "DIR":
-      var keys=Object.keys(FS);
-      this.w(" 內建 FLASH 磁碟  檔案 "+keys.length+" 個");
-      keys.forEach(function(k){ F.color=6; F.w("  "+k+"   "+FS[k].length+" bytes"); });
-      this.color=7; break;
-    case "TYPE":
-      var f=Object.keys(FS).filter(function(k){return k.toUpperCase()===arg.toUpperCase();})[0];
-      if(!f){ this.color=1; this.w("找不到檔案: "+arg); this.color=7; }
-      else FS[f].split("\n").forEach(function(l){ F.w(l); });
-      break;
-    case "ECHO": this.color=3; this.w(arg); this.color=7; break;
-    case "PIN":
-      ["GPIO13 D7 = RED","GPIO14 D5 = GREEN","GPIO15 D8 = BLUE",
-       "GPIO5  D1 = HSYNC","GPIO4  D2 = VSYNC","GPIO0  D3 = KB CLK",
-       "GPIO2  D4 = KB DATA"].forEach(function(l){F.color=6;F.w(l);});
-      this.color=7; break;
-    case "MEM":
-      this.color=5;
-      this.w("free heap : (simulated) 41.2K");
-      this.w("framebuf  : "+SW+"x"+SH+" 8-color");
-      this.color=7; break;
-    case "FW": case "FLASH":
-      ["使用下方『韌體上傳 / 燒錄』面板上傳 .js 韌體，",
-       "或從範例下拉選單載入（hello / colorbars /",
-       "typewriter / bounce）。上傳後即接管畫面。"].forEach(function(l){F.color=3;F.w(l);});
-      this.color=7; break;
-    default:
-      this.color=1; this.w("Bad command or file name: "+cmd); this.color=7;
-  }
-};
-Monitor.prototype.render=function(blink){
-  var v=this.vga; v.clear(0);
-  var hist=this.lines.slice(-(ROWS-1));
-  for(var r=0;r<hist.length;r++){
-    var t=hist[r].t, c=hist[r].c;
-    for(var x=0;x<t.length && x<COLS;x++) v.glyph(x,r,t[x],c,0);
-  }
-  var row=ROWS-1, inl=this.prompt+this.input;
-  for(var x2=0;x2<inl.length && x2<COLS;x2++) v.glyph(x2,row,inl[x2],7,0);
-  if(blink && inl.length<COLS) v.glyph(inl.length,row,"_",7,0);
-  v.present();
-};
+var EXAMPLE_FW = [
+  { file:"bios.img", label:"範例：BIOS 文字終端（bios.bin）" },
+  { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.bin）" }
+];
 
-/* 內建 flash 檔案系統（模擬，持久化於 localStorage） */
-var FS=(function(){
-  try{ var s=localStorage.getItem("nodemcu_pc_fs"); if(s) return JSON.parse(s); }catch(e){}
-  var def={"README.TXT":"NODMCU PC\n8-COLOR VGA + PS2\nINTERNAL FLASH FS\n",
-           "AUTOEXEC.BAT":"VER\nHELP\n",
-           "HELLO.TXT":"HELLO WORLD FROM\nTHE INTERNAL FLASH!\n"};
-  try{ localStorage.setItem("nodemcu_pc_fs", JSON.stringify(def)); }catch(e){}
-  return def;
-})();
-
-/* =========================================================================
-   5. 應用程式：上傳的韌體（使用者程式）
-   ========================================================================= */
-function FwAPI(sys){
-  this.sys=sys; this.vga=sys.vga;
-  this.cols=COLS; this.rows=ROWS; this.sw=SW; this.sh=SH;
-  this.fb=sys.vga.buf;               /* 直接存取 320x240 8 色 framebuffer */
-  this.color=7; this.lines=[]; this._line="";
-  this.onReset=null; this.onKey=null; this.onFrame=null; this.error=null;
-}
-FwAPI.prototype.setColor=function(c){ this.color=(c|0)&7; };
-FwAPI.prototype.cls=function(){ this.lines=[]; this._line=""; };
-FwAPI.prototype.print=function(s){
-  s=String(s==null?"":s);
-  for(var i=0;i<s.length;i++){
-    var ch=s.charAt(i);
-    if(ch==="\n"){ this.lines.push({t:this._line,c:this.color}); this._line=""; }
-    else{ this._line+=ch; if(this._line.length>=this.cols){ this.lines.push({t:this._line,c:this.color}); this._line=""; } }
-  }
-};
-FwAPI.prototype.println=function(s){ this.print(s); this.print("\n"); };
-FwAPI.prototype.text=function(x,y,s,c){ x|=0; y|=0; c=(c|0)&7; s=String(s);
-  for(var i=0;i<s.length;i++) this.vga.glyphPx(x+i*8, y, s.charAt(i), c, 0); };
-FwAPI.prototype.pixel=function(x,y,c){ this.vga.px(x|0,y|0,(c|0)&7); };
-FwAPI.prototype.fill=function(c){ this.vga.clear((c|0)&7); };
-FwAPI.prototype.rect=function(x,y,w,h,c){ x|=0;y|=0;w|=0;h|=0;c=(c|0)&7;
-  for(var j=0;j<h;j++) for(var i=0;i<w;i++) this.vga.px(x+i,y+j,c); };
-FwAPI.prototype.line=function(x0,y0,x1,y1,c){ x0|=0;y0|=0;x1|=0;y1|=0;c=(c|0)&7;
-  var dx=Math.abs(x1-x0), dy=-Math.abs(y1-y0), sx=x0<x1?1:-1, sy=y0<y1?1:-1, err=dx+dy, e2;
-  for(var guard=0;guard<1000;guard++){ this.vga.px(x0,y0,c); if(x0===x1&&y0===y1)break;
-    e2=2*err; if(e2>=dy){err+=dy;x0+=sx;} if(e2<=dx){err+=dx;y0+=sy;} } };
-FwAPI.prototype.millis=function(){ return this.sys.t|0; };
-FwAPI.prototype._drawTerm=function(){
-  var v=this.vga, start=Math.max(0,this.lines.length-this.rows), r=0, i, x;
-  for(i=start;i<this.lines.length && r<this.rows;i++,r++){
-    var t=this.lines[i].t, c=this.lines[i].c;
-    for(x=0;x<t.length && x<this.cols;x++) v.glyph(x,r,t.charAt(x),c,0);
-  }
-  if(r<this.rows){ var t2=this._line; for(x=0;x<t2.length && x<this.cols;x++) v.glyph(x,r,t2.charAt(x),this.color,0); }
-};
-
-function UserApp(sys){ this.sys=sys; this.api=new FwAPI(sys); this.name=""; this.source=""; this.loaded=false; }
-UserApp.prototype.reset=function(){
-  var a=this.api; a.lines=[]; a._line=""; a.color=7; a.error=null;
-  a.onReset=a.onKey=a.onFrame=null;
-};
-UserApp.prototype.load=function(src,name){
-  this.reset();
-  this.source=src; this.name=name||"（上傳）";
-  try{
-    var fn=new Function("api","'use strict';\n"+src+"\n");
-    fn(this.api);
-    var a=this.api;
-    if(typeof a.onReset!=="function" && typeof a.onKey!=="function" && typeof a.onFrame!=="function")
-      throw new Error("找不到 api.onReset / onKey / onFrame");
-    this.loaded=true;
-    if(typeof a.onReset==="function") a.onReset();
-    return true;
-  }catch(e){ this.api.error=String((e&&e.message)||e); this.loaded=false; return false; }
-};
-UserApp.prototype.key=function(ev){
-  if(!this.loaded) return;
-  var a=this.api;
-  if(typeof a.onKey==="function"){ try{ a.onKey(ev); }catch(e){ a.error=String((e&&e.message)||e); } }
-};
-UserApp.prototype.render=function(blink){
-  var v=this.sys.vga, a=this.api;
-  v.clear(0);
-  a._drawTerm();
-  if(typeof a.onFrame==="function"){ try{ a.onFrame(this.sys.t); }catch(e){ a.error=String((e&&e.message)||e); } }
-  v.present();
-};
-
-/* =========================================================================
-   6. PS/2 解碼器（主機端 ISR）：CLK 下降緣取樣 → Set-2 解碼 → dispatch
-   ========================================================================= */
-function Decoder(sys){ this.sys=sys; this.reset(); }
-Decoder.prototype.reset=function(){
+function System(){
+  var self=this;
+  this.vga = new VGA();
+  this.esp = new window.ESP.ESP8266({ w:SW, h:SH, ps2BitCycles:30000 });
+  this.power = true; this.t = 0; this.lastNow = null; this.pressed = {};
+  this.fwName = "（無）"; this.fwSrc = null;
+  /* PS/2 監看（面板顯示用） */
+  this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxByte=0; this.rxParity=0;
   this.shiftL=false; this.shiftR=false; this.caps=false; this.ext=false; this.brk=false;
-  this.rxBit=0; this.rxByte=0; this.rxParity=0; this.rxActive=false;
-  this.received=0; this.lastScan="-"; this.lastKeyText="－"; this.rxState="IDLE"; this.frameBits="-";
+  this.rxState="IDLE"; this.frameBits="-"; this.lastScan="-"; this.lastKeyText="－"; this.received=0;
+  this.esp.onPs2Line = function(clk,data){ self.ps2Line(clk,data); };
+  this.buildKeyboard();
+  this.bindEvents();
+  this.loadDefaultFirmware();
+}
+
+System.prototype.setStatus=function(text,cls){
+  var e=document.getElementById("fwStatus"); e.textContent=text; e.className=cls||"";
 };
-Decoder.prototype.busEdge=function(kind,from,to){
-  if(kind!=="clk" || to!==0) return;
-  var d=this.sys.bus.data;
+
+/* --- 韌體（位元組）載入 --- */
+System.prototype.loadFirmwareBytes=function(bytes,name){
+  this.esp.reset();
+  this.esp.loadImage(bytes);
+  this.fwSrc=bytes; this.fwName=name;
+  this.setStatus("目前韌體："+name+"（"+bytes.length+" bytes · ESP8266 CPU 執行中）","ok");
+};
+System.prototype.loadDefaultFirmware=function(){
+  var self=this;
+  this.setStatus("載入內建 BIOS…","");
+  fetch("firmware/bios.img").then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), "內建 BIOS（bios.img）"); })
+    .catch(function(){ self.setStatus("無法載入內建 BIOS（請由下方上傳 .bin）","err"); });
+};
+
+/* --- PS/2 監看解碼（僅供面板；實際解碼在韌體） --- */
+System.prototype.ps2Line=function(clk,data){
+  var from=this.pclk; this.pclk=clk; this.pdata=data;
+  if(!(from===1 && clk===0)) return;                 /* CLK 下降緣取樣 */
   if(!this.rxActive){
-    if(d===0){ this.rxActive=true; this.rxBit=1; this.rxByte=0; this.rxParity=0;
-               this.rxState="START"; this.frameBits="S"; }
+    if(data===0){ this.rxActive=true; this.rxBit=1; this.rxByte=0; this.rxParity=0; this.rxState="START"; this.frameBits="S"; }
     else this.rxState="IDLE";
     return;
   }
-  if(this.rxBit<=8){ if(d) this.rxByte|=(1<<(this.rxBit-1)); this.rxBit++; this.rxState="DATA"; this.frameBits+=(d?"1":"0"); return; }
-  if(this.rxBit===9){ this.rxParity=d?1:0; this.frameBits+="P"; this.rxBit++; this.rxState="PARITY"; return; }
+  if(this.rxBit<=8){ if(data) this.rxByte|=(1<<(this.rxBit-1)); this.rxBit++; this.rxState="DATA"; this.frameBits+=(data?"1":"0"); return; }
+  if(this.rxBit===9){ this.rxParity=data?1:0; this.frameBits+="P"; this.rxBit++; this.rxState="PARITY"; return; }
   this.frameBits+="T";
-  var ones=0, tmp=this.rxByte; while(tmp){ ones+=tmp&1; tmp>>=1; }
-  ones+=this.rxParity;
-  var ok=(ones%2===1) && (d===1);
+  var ones=0,tmp=this.rxByte; while(tmp){ ones+=tmp&1; tmp>>=1; } ones+=this.rxParity;
+  var ok=(ones%2===1)&&(data===1);
   this.rxActive=false; this.rxBit=0;
-  if(ok){ this.rxByteReceived(this.rxByte); } else { this.rxState="ERROR"; }
+  if(ok) this.rxByteReceived(this.rxByte); else this.rxState="ERROR";
 };
-Decoder.prototype.rxByteReceived=function(byte){
+System.prototype.rxByteReceived=function(byte){
   this.received++;
   this.lastScan="$"+byte.toString(16).toUpperCase().padStart(2,"0");
   this.rxState="OK";
   if(byte===0xE0){ this.ext=true; return; }
   if(byte===0xF0){ this.brk=true; return; }
   var ext=this.ext, brk=this.brk; this.ext=false; this.brk=false;
-  if(!ext && byte===0x12){ this.shiftL=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
-  if(!ext && byte===0x59){ this.shiftR=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
-  if(!ext && byte===0x58){ if(!brk) this.caps=!this.caps; this.lastKeyText="CAPS"; return; }
-  var key=SCAN_BY_MAKE(byte, ext);
-  if(!key){ this.lastKeyText="?"; return; }
+  if(!ext&&byte===0x12){ this.shiftL=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
+  if(!ext&&byte===0x59){ this.shiftR=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
+  if(!ext&&byte===0x58){ if(!brk) this.caps=!this.caps; this.lastKeyText="CAPS"; return; }
+  var key=SCAN_BY_MAKE(byte,ext); if(!key){ this.lastKeyText="?"; return; }
   this.lastKeyText=key.d;
-  var ch=null;
-  if(key.n==="\n") ch="\n";
-  else if(key.n==="\b") ch="\b";
-  else if(key.n==="\t") ch="\t";
-  else if(typeof key.n==="string" && key.n.length===1){
-    if(/[a-z]/.test(key.n)) ch=((this.shiftL||this.shiftR)!==this.caps)?key.s:key.n;
-    else ch=(this.shiftL||this.shiftR)?key.s:key.n;
-  }
-  this.sys.dispatchKey({ make:!brk, ch:brk?null:ch, code:byte, ext:ext,
-    shift:(this.shiftL||this.shiftR), caps:this.caps, key:key });
 };
 
-/* =========================================================================
-   7. 系統整合
-   ========================================================================= */
-var EXAMPLE_FW = ["hello.fw.js","colorbars.fw.js","typewriter.fw.js","bounce.fw.js","ddfighter.fw.js"];
-
-function System(){
-  var self=this;
-  this.bus = new PS2Bus(function(k,f,t){ self.decoder.busEdge(k,f,t); });
-  this.kb = new PS2Keyboard(this.bus);
-  this.vga = new VGA();
-  this.decoder = new Decoder(this);
-  this.monitor = new Monitor(this.vga);
-  this.user = new UserApp(this);
-  this.active = "monitor";
-  this.power=true; this.bitUs=100; this.slow=false;
-  this.acc=0; this.t=0; this.lastNow=null;
-  this.beamX=0; this.beamY=0; this.hsync=0; this.vsync=0; this.blinkOn=true;
-  this.dacR=0; this.dacG=0; this.dacB=0;
-  this.pressed={}; this.exampleSrc={};
-  this.buildKeyboard();
-  this.loadExamples();
-  this.monitor.reset();
-}
-System.prototype.dispatchKey=function(ev){
-  if(this.active==="user" && this.user.loaded) this.user.key(ev);
-  else this.monitor.key(ev);
+/* --- 執行與畫面 --- */
+System.prototype.stepCPU=function(){
+  if(!this.power) return;
+  var c=this.esp.cpu, deadline=performance.now()+12;   /* 每個影格約執行 12ms 的模擬 */
+  do { this.esp.run(250000); } while(!c.halted && performance.now()<deadline);
 };
+System.prototype.render=function(){
+  var v=this.vga;
+  if(!this.power){ v.clear(0); v.present(); return; }
+  v.buf.set(this.esp.fb);
+  v.present();
+};
+System.prototype.frame=function(now){
+  if(this.lastNow==null) this.lastNow=now;
+  var dt=now-this.lastNow; this.lastNow=now;
+  if(dt<0) dt=0; if(dt>100) dt=100;
+  if(this.power){ this.t+=dt; this.stepCPU(); }
+  this.render();
+  this.updatePanel(now);
+};
+System.prototype.updatePanel=function(now){
+  var g=function(id,on){ var e=document.getElementById(id); if(e) e.classList.toggle("hi",!!on); };
+  var gc=function(id,cls,on){ var e=document.getElementById(id); if(e) e.classList.toggle(cls,!!on); };
+  var out=this.esp.gpio_out;
+  gc("pinR","red", this.power && (out&(1<<13)));
+  gc("pinG","grn", this.power && (out&(1<<14)));
+  gc("pinB","blu", this.power && (out&(1<<15)));
+  g("pinH", this.power && (out&(1<<5)));
+  g("pinV", this.power && (out&(1<<4)));
+  g("pinKC", this.power && this.esp.ps2.clk);
+  g("pinKD", this.power && this.esp.ps2.data);
+  document.getElementById("actLed").classList.toggle("on", this.power && (Math.floor(this.t/300)%2)===0);
+  document.getElementById("busBits").textContent=(this.power?this.esp.ps2.clk:1)+" / "+(this.power?this.esp.ps2.data:1);
+  document.getElementById("rxState").textContent=this.power?this.rxState:"POWER OFF";
+  document.getElementById("frameBits").textContent=this.power?this.frameBits:"－";
+  document.getElementById("lastScan").textContent=this.lastScan;
+  document.getElementById("lastKey").textContent=this.lastKeyText;
+  document.getElementById("rxCount").textContent=this.received;
+};
+
+/* --- 電源 / 重置 --- */
 System.prototype.reset=function(){
-  this.decoder.reset();
-  this.monitor.reset();
-  this.acc=0; this.t=0; this.beamX=0; this.beamY=0;
+  this.esp.reset();
+  this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxState="IDLE"; this.frameBits="-";
+  this.lastScan="-"; this.lastKeyText="－"; this.received=0; this.ext=false; this.brk=false;
   for(var c in this.pressed){ if(this.pressed[c]) this.keyUp(c); }
   document.getElementById("powerOff").classList.remove("show");
   this.power=true;
   document.getElementById("btnPower").textContent="⏻ 電源 OFF";
+  if(this.fwSrc) this.loadFirmwareBytes(this.fwSrc, this.fwName);
 };
 System.prototype.powerToggle=function(){
   this.power=!this.power;
   document.getElementById("powerOff").classList.toggle("show",!this.power);
   document.getElementById("btnPower").textContent=this.power?"⏻ 電源 OFF":"⏻ 電源 ON";
-  if(this.power){ this.decoder.reset(); this.monitor.reset(); }
 };
-System.prototype.setStatus=function(text,cls){
-  var e=document.getElementById("fwStatus");
-  e.textContent=text; e.className=cls||"";
-};
-System.prototype.applyFirmware=function(src,name){
-  var ok=this.user.load(src,name);
-  if(ok){ this.active="user"; this.setStatus("目前韌體："+name+"（已燒錄 "+src.length+" bytes）","ok"); }
-  else { this.active=this.user.loaded?"user":"monitor"; this.setStatus("韌體載入失敗："+this.user.api.error,"err"); }
-  return ok;
-};
-System.prototype.useMonitor=function(){ this.active="monitor"; this.setStatus("目前韌體：內建 monitor（BIOS）",""); };
-System.prototype.rerunFirmware=function(){
-  if(this.user.source){ this.applyFirmware(this.user.source, this.user.name); }
-  else this.monitor.reset();
-};
-System.prototype.loadExamples=function(){
-  var self=this, sel=document.getElementById("fwSelect");
-  EXAMPLE_FW.forEach(function(name){
-    fetch("firmware/"+name).then(function(r){ if(!r.ok) throw new Error(r.status); return r.text(); })
-      .then(function(txt){
-        self.exampleSrc[name]=txt;
-        var o=document.createElement("option"); o.value=name; o.textContent="範例："+name; sel.appendChild(o);
-      }).catch(function(){});
-  });
-  sel.addEventListener("change",function(){
-    var name=sel.value; if(!name) return;
-    if(self.exampleSrc[name]) self.applyFirmware(self.exampleSrc[name], name);
-    else fetch("firmware/"+name).then(function(r){return r.text();})
-      .then(function(t){ self.exampleSrc[name]=t; self.applyFirmware(t,name); })
-      .catch(function(){ self.setStatus("無法載入範例韌體 "+name,"err"); });
-  });
-  document.getElementById("btnMonitor").addEventListener("click",function(){ self.useMonitor(); });
-  document.getElementById("btnFwReset").addEventListener("click",function(){ self.rerunFirmware(); });
-  var file=document.getElementById("fwFile");
-  file.addEventListener("change",function(e){ var f=e.target.files[0]; if(f) self.readFwFile(f); });
-  var drop=document.getElementById("drop");
-  drop.addEventListener("dragover",function(e){ e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave",function(){ drop.classList.remove("over"); });
-  drop.addEventListener("drop",function(e){
-    e.preventDefault(); drop.classList.remove("over");
-    if(e.dataTransfer && e.dataTransfer.files[0]) self.readFwFile(e.dataTransfer.files[0]);
-  });
-};
-System.prototype.readFwFile=function(file){
-  var self=this, rd=new FileReader();
-  rd.onload=function(){ self.applyFirmware(String(rd.result), file.name); };
-  rd.onerror=function(){ self.setStatus("讀取檔案失敗","err"); };
-  rd.readAsText(file);
-};
+
+/* --- 虛擬鍵盤 --- */
 System.prototype.buildKeyboard=function(){
   var kbd=document.getElementById("kbd"), self=this;
   KB_ROWS.forEach(function(row){
@@ -746,70 +530,59 @@ System.prototype.keyDown=function(code){
   var k=SCAN[code]; if(!k) return;
   this.pressed[code]=true;
   var el=document.querySelector('.key[data-code="'+code+'"]'); if(el) el.classList.add("active");
-  this.kb.send(k.m);
+  this.esp.ps2Send(k.m);
 };
 System.prototype.keyUp=function(code){
   if(!this.pressed[code]) return;
   var k=SCAN[code]; if(!k) return;
   this.pressed[code]=false;
   var el=document.querySelector('.key[data-code="'+code+'"]'); if(el) el.classList.remove("active");
-  this.kb.send([0xF0].concat(k.m));
+  this.esp.ps2Send([0xF0].concat(k.m));
 };
-System.prototype.render=function(){
-  var v=this.vga;
-  if(!this.power){ v.clear(0); v.present(); return; }
-  if(this.active==="user" && this.user.loaded) this.user.render(this.blinkOn);
-  else this.monitor.render(this.blinkOn);
+
+/* --- 事件 --- */
+System.prototype.bindEvents=function(){
+  var self=this;
+  document.getElementById("btnReset").addEventListener("click",function(){ self.reset(); });
+  document.getElementById("btnPower").addEventListener("click",function(){ self.powerToggle(); });
+  document.getElementById("chkSlow").addEventListener("change",function(e){ self.esp.ps2.bitCycles = e.target.checked?240000:30000; });
+  document.getElementById("chkCRT").addEventListener("change",function(e){ document.querySelector(".scanlines").style.display=e.target.checked?"block":"none"; });
+  document.getElementById("btnMonitor").addEventListener("click",function(){ self.loadDefaultFirmware(); });
+  document.getElementById("btnFwReset").addEventListener("click",function(){ if(self.fwSrc) self.loadFirmwareBytes(self.fwSrc,self.fwName); });
+  var file=document.getElementById("fwFile");
+  file.addEventListener("change",function(e){ var f=e.target.files[0]; if(f) self.readFwFile(f); });
+  var drop=document.getElementById("drop");
+  drop.addEventListener("dragover",function(e){ e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave",function(){ drop.classList.remove("over"); });
+  drop.addEventListener("drop",function(e){
+    e.preventDefault(); drop.classList.remove("over");
+    if(e.dataTransfer && e.dataTransfer.files[0]) self.readFwFile(e.dataTransfer.files[0]);
+  });
+  this.loadExamples();
 };
-System.prototype.frame=function(now){
-  if(this.lastNow==null) this.lastNow=now;
-  var dt=now-this.lastNow; this.lastNow=now;
-  if(dt<0) dt=0; if(dt>100) dt=100;
-  if(this.power){
-    this.t+=dt;
-    this.acc+=dt*1000;
-    var stepUs=this.slow?3000:this.bitUs, guard=0;
-    while(this.acc>=stepUs && guard<4000){ this.kb.step(); this.acc-=stepUs; guard++; }
-    if(guard>=4000) this.acc=0;
-    this.beamX+=900;
-    while(this.beamX>=SW){ this.beamX-=SW; this.beamY++; this.hsync=now; }
-    if(this.beamY>=SH){ this.beamY=0; this.vsync=now; }
-    var c=this.vga.buf[this.beamY*SW+Math.floor(this.beamX)]|0;
-    this.dacR=c&1; this.dacG=c&2; this.dacB=c&4;
-  }
-  this.blinkOn=(Math.floor(this.t/500)%2)===0;
-  this.render();
-  this.updatePanel(now);
+System.prototype.readFwFile=function(file){
+  var self=this, rd=new FileReader();
+  rd.onload=function(){ self.loadFirmwareBytes(new Uint8Array(rd.result), file.name); };
+  rd.onerror=function(){ self.setStatus("讀取檔案失敗","err"); };
+  rd.readAsArrayBuffer(file);
 };
-System.prototype.updatePanel=function(now){
-  var g=function(id,on){ var e=document.getElementById(id); if(e) e.classList.toggle("hi",!!on); };
-  var gc=function(id,cls,on){ var e=document.getElementById(id); if(e) e.classList.toggle(cls,!!on); };
-  gc("pinR","red",this.dacR); gc("pinG","grn",this.dacG); gc("pinB","blu",this.dacB);
-  g("pinH", this.power && (now-this.hsync)<40);
-  g("pinV", this.power && (now-this.vsync)<60);
-  g("pinKC", this.power? this.bus.clk : 0);
-  g("pinKD", this.power? this.bus.data : 0);
-  document.getElementById("actLed").classList.toggle("on", this.power && (Math.floor(this.t/300)%2)===0);
-  document.getElementById("busBits").textContent=(this.power?this.bus.clk:1)+" / "+(this.power?this.bus.data:1);
-  document.getElementById("rxState").textContent=this.power?this.decoder.rxState:"POWER OFF";
-  document.getElementById("frameBits").textContent=this.power?this.decoder.frameBits:"－";
-  document.getElementById("lastScan").textContent=this.decoder.lastScan;
-  document.getElementById("lastKey").textContent=this.decoder.lastKeyText;
-  document.getElementById("rxCount").textContent=this.decoder.received;
+System.prototype.loadExamples=function(){
+  var self=this, sel=document.getElementById("fwSelect");
+  EXAMPLE_FW.forEach(function(ex){
+    var o=document.createElement("option"); o.value=ex.file; o.textContent=ex.label; sel.appendChild(o);
+  });
+  sel.addEventListener("change",function(){
+    var file=sel.value; if(!file) return;
+    fetch("firmware/"+file).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), file); })
+      .catch(function(){ self.setStatus("無法載入 "+file,"err"); });
+  });
 };
 
 /* =========================================================================
-   8. 事件綁定與啟動
+   5. 事件綁定與啟動
    ========================================================================= */
 var sys=new System();
-
-document.getElementById("btnReset").addEventListener("click",function(){ sys.reset(); });
-document.getElementById("btnPower").addEventListener("click",function(){ sys.powerToggle(); });
-document.getElementById("chkSlow").addEventListener("change",function(e){ sys.slow=e.target.checked; });
-document.getElementById("chkCRT").addEventListener("change",function(e){
-  document.querySelector(".scanlines").style.display=e.target.checked?"block":"none";
-});
-
 window.addEventListener("keydown",function(e){
   if(!SCAN[e.code]) return;
   if(["Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space","Backspace","Enter"].indexOf(e.code)>=0) e.preventDefault();
@@ -818,8 +591,6 @@ window.addEventListener("keydown",function(e){
 },false);
 window.addEventListener("keyup",function(e){ if(SCAN[e.code]) sys.keyUp(e.code); },false);
 window.addEventListener("blur",function(){ for(var c in sys.pressed){ if(sys.pressed[c]) sys.keyUp(c); } });
-
-sys.reset();
 if(typeof window!=="undefined") window.NODMCU_SIM = sys;
 (function loop(now){ sys.frame(now); requestAnimationFrame(loop); })(performance.now());
 

@@ -10,22 +10,25 @@
 
 ## 網頁模擬器（`simulator.html`）
 
-純 HTML/JS、離線可行的硬體模擬器，嚴格依硬體設計書逐腳模擬：
+純 HTML/JS、離線可行的**嚴格 CPU 層級模擬器**：內建一支
+**Xtensa LX106 指令集解譯器**（真實 16/24-bit 機器碼，無高階取巧），可直接執行
+**真正的 ESP8266 韌體映像**（`0xE9` 開頭），用來驗證硬體設計書所述的每一支腳。
 
-- **螢幕**：VGA 320×240、40×15 文字模式、**8 色**（3-bit 電阻 DAC：GPIO13/14/15 = R/G/B），
-  含 H/V 同步（GPIO5/4）與掃描光束視覺化。
-- **虛擬鍵盤（模擬硬體 PS/2 內鍵盤）**：以真正的 **PS/2 Set-2 協定**（start / 8 data / 奇同位 / stop，
-  CLK 下降緣取樣）逐位元送進 ESP8266，走 CLK=GPIO0 / DATA=GPIO2。可用滑鼠或電腦鍵盤輸入。
-- **狀態面板**：即時顯示腳位準位、PS/2 匯流排 CLK/DATA、RX 狀態、最後掃描碼。
-- **韌體上傳 / 燒錄**：可拖放或選擇 `.js` 韌體即時燒錄到模擬的 ESP8266 並接管畫面；
-  內建範例見 [`firmware/`](firmware/)（`hello` / `colorbars` / `typewriter` / `bounce` / **`ddfighter`**）。
-- **DDFIGHTER 1**：格鬥遊戲（雙截龍對決）**原生移植**版——把 NES 原作的 CHR／nametable／metasprite
-  與遊戲邏輯改成 JS 直寫 `api.fb`，非模擬器疊模擬器。詳見 [`firmware/README.md`](firmware/README.md)。
+- **CPU**：Xtensa LX106 解譯器，含 DRAM/IRAM/ROM/Flash 記憶體映射與映像載入。
+- **周邊**：GPIO（含 W1TS/W1TC、ENABLE、輸入）、FRC1/FRC2 計時器、UART0。
+- **VGA**：由 GPIO13/14/15（3-bit DAC，**8 色**）+ GPIO5/4（HSYNC/VSYNC）**逐像素**驅動；
+  解譯器依真實腳位變化掃出 320×240 畫面，含掃描光束視覺化。
+- **PS/2**：虛擬鍵盤以真正的 **PS/2 Set-2 協定**（start / 8 data / 奇同位 / stop，含框間間隙）
+  逐位元送進 CLK=GPIO0 / DATA=GPIO2，由**執行中的韌體**輪詢取樣解碼。可用滑鼠或電腦鍵盤輸入。
+- **狀態面板**：即時顯示腳位準位（R/G/B、H/V、KB CLK/DATA）、PS/2 匯流排、RX 狀態、最後掃描碼。
+- **韌體上傳 / 燒錄**：可拖放或選擇 `.bin` / `.img` **真實映像**即時「燒錄」並執行。
+  內建 [`bios.img`](firmware/)（文字終端 BIOS）與 `bars.img`（色條）示範；原始碼與建置腳本見
+  [`firmware/`](firmware/)。
 
-驗證截圖見 [`screenshots/`](screenshots/)（Playwright 逐項上傳韌體確認功能正常）。
+驗證截圖見 [`screenshots/`](screenshots/)（Playwright 載入映像並以鍵盤輸入確認功能正常）。
 
-> 經 git 查證，本 repo 僅含硬體文件，**並無任何韌體／示範程式**；模擬器內附的文字模式 monitor
-> 與內建 flash 檔案系統屬模擬器的一部分，用來驅動這套硬體。
+> 經 git 查證，本 repo 僅含硬體文件，**並無任何韌體／示範程式**；本目錄的 BIOS／色條韌體
+> 與其 C 原始碼屬模擬器的一部分，用來驅動並驗證這套硬體。
 
 ## 說明
 
@@ -47,8 +50,10 @@
 
 ## 檔案
 
-- [`simulator.html`](simulator.html) — 網頁模擬器（VGA 8 色 + PS/2 鍵盤 + 韌體上傳，純 HTML+JS，離線可用）
-- [`firmware/`](firmware/) — 範例韌體與 API 說明（`*.fw.js`）
+- [`simulator.html`](simulator.html) — 網頁模擬器（嚴格 CPU 層級：跑真實 ESP8266 機器碼 + VGA 8 色 + PS/2）
+- [`sim/xtensa.js`](sim/xtensa.js) — Xtensa LX106 指令集解譯器
+- [`sim/esp8266.js`](sim/esp8266.js) — ESP8266 系統（記憶體、GPIO/計時器/UART、VGA/PS-2 周邊、映像載入）
+- [`firmware/`](firmware/) — 真實 ESP8266 韌體映像（`*.img`）與 C 原始碼、建置腳本
 - [`screenshots/`](screenshots/) — 驗證截圖
 - [`hardwaredesign.html`](hardwaredesign.html) — 硬體設計書（純硬體精修版，純 HTML+JS，無圖片）
 - [`index.html`](index.html) — 入口頁

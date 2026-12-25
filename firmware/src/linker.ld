@@ -1,0 +1,10 @@
+ENTRY(_boot)
+MEMORY {
+  iram (rx) : ORIGIN = 0x40100000, LENGTH = 0x8000
+  dram (rw) : ORIGIN = 0x3FFE8000, LENGTH = 0x14000
+}
+SECTIONS {
+  .text : { *(.text.boot) *(.text._start) *(.literal*) *(.text*) *(.rodata*) } > iram
+  .data : { *(.data*) } > iram
+  .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(COMMON) _bss_end = .; } > dram
+}
