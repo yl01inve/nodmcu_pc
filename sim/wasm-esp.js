@@ -10,7 +10,9 @@ function ESPWasm(exp, opts) {
   this.W = opts.w || 320;
   this.H = opts.h || 240;
   this._bc = opts.ps2BitCycles || 60;
+  this._hz = 80000000;                        /* CPU clock (80 MHz default, 160 MHz overclock) */
   exp.sim_set_ps2_bitcycles(this._bc);
+  exp.sim_set_cpu_hz(this._hz);
   this.mem = new Uint8Array(exp.memory.buffer);
   this.fb = new Uint8Array(exp.memory.buffer, exp.sim_fb(), this.W * this.H);
   this.cpu = { halted: false, cycles: 0, pc: 0 };
@@ -39,7 +41,7 @@ P._sync = function () {
   this.ps2.data = e.sim_ps2_data() ? 1 : 0;
 };
 
-P.reset = function () { this.exp.sim_reset(); this._sync(); };
+P.reset = function () { this.exp.sim_reset(); this.exp.sim_set_cpu_hz(this._hz); this._sync(); };
 
 P.loadImage = function (bytes) {
   var e = this.exp;
@@ -53,6 +55,14 @@ P.run = function (maxCycles) {
   this.exp.sim_run(maxCycles | 0);
   this._sync();
   return this.cpu.cycles;
+};
+
+/* CPU clock select: 80 MHz (default) or 160 MHz (overclock).  The strict VGA
+   monitor keeps its own 25.175 MHz pixel clock, so the reported sync timing
+   stays correct at either CPU rate. */
+P.setCpuHz = function (hz) {
+  this._hz = (hz >>> 0) || 80000000;
+  this.exp.sim_set_cpu_hz(this._hz);
 };
 
 P.ps2Send = function (scancodes) {
@@ -76,7 +86,7 @@ P.monFb = function () {
 
 /* Timing-strict readout: the firmware's real HSYNC/VSYNC edge timing. */
 P.vgaTiming = function () {
-  var e = this.exp, cpu = 80e6;
+  var e = this.exp, cpu = this._hz;
   var hp = e.sim_hsync_period() >>> 0, vp = e.sim_vsync_period() >>> 0;
   return {
     hsyncPeriod: hp, vsyncPeriod: vp,
