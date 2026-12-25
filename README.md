@@ -5,14 +5,15 @@
 ## 線上檢視（GitHub Pages）
 
 - 入口頁：<https://yl01inve.github.io/nodmcu_pc/>
-- 網頁模擬器：<https://yl01inve.github.io/nodmcu_pc/simulator.html>
 - 硬體設計書：<https://yl01inve.github.io/nodmcu_pc/hardwaredesign.html>
 
-## 網頁模擬器（`simulator.html`）
+（網頁模擬器請由**入口頁**開啟，該頁會讓你選擇版本；專案說明這裡就不直接連過去，避免搞混。）
 
-純 HTML/JS、離線可行的**嚴格 CPU 層級模擬器**：內建一支
-**Xtensa LX106 指令集解譯器**（真實 16/24-bit 機器碼，無高階取巧），可直接執行
-**真正的 ESP8266 韌體映像**（`0xE9` 開頭），用來驗證硬體設計書所述的每一支腳。
+## 網頁模擬器
+
+**嚴格 CPU 層級模擬器**：內建一支 **Xtensa LX106 指令集解譯器**（真實 16/24-bit 機器碼，
+無高階取巧），可直接執行**真正的 ESP8266 韌體映像**（`0xE9` 開頭），用來驗證硬體設計書所述的每一支腳。
+提供 **WebAssembly 版**（預設、最快）與**離線純 JS 版**；兩者皆由 [入口頁](index.html) 開啟。
 
 - **CPU**：Xtensa LX106 解譯器，含 DRAM/IRAM/ROM/Flash 記憶體映射與映像載入。
 - **周邊**：GPIO（含 W1TS/W1TC、ENABLE、輸入）、FRC1/FRC2 計時器、UART0。
@@ -26,9 +27,9 @@
   與 `bars.img`（色條）示範；原始碼與建置腳本見 [`firmware/`](firmware/)。
 
 > **DDFIGHTER 1**：移植自 YuLiangSun 的 DDFIGHTER1（GPL-3.0）的格鬥遊戲，編譯成**真實 ESP8266 機器碼**，
-> 由 CPU 逐條執行；遊戲**不使用 framebuffer**，而是每一條掃描線即時由 CHR-ROM/名稱表/角色 sprite 合成後
-> 逐像素送 GPIO。操控：方向鍵移動、`Z` 攻擊、`X` 踢、`Enter` 開始、`Shift` 選單。
-> 第二位玩家（或 `1P vs 2P` 模式）：`W/A/S/D` + `U/O/P/H`。
+> 由 CPU 逐條執行；遊戲先算進 framebuffer，再由 **FRC1 計時器中斷 ISR** 於每條掃描線即時掃出
+> （有效 VGA 時序，31.25 kHz / 59.5 Hz），前景主迴圈持續執行遊戲邏輯。操控：方向鍵移動、`Z` 攻擊、
+> `X` 踢、`Enter` 開始、`Shift` 選單。第二位玩家（或 `1P vs 2P` 模式）：`W/A/S/D` + `U/O/P/H`。
 
 驗證截圖見 [`screenshots/`](screenshots/)（Playwright 載入映像並以鍵盤輸入確認功能正常）。
 
@@ -55,9 +56,9 @@
 
 ## 檔案
 
-- [`simulator.html`](simulator.html) — 網頁模擬器（嚴格 CPU 層級：跑真實 ESP8266 機器碼 + VGA 8 色 + PS/2）
-- [`sim/xtensa.js`](sim/xtensa.js) — Xtensa LX106 指令集解譯器
-- [`sim/esp8266.js`](sim/esp8266.js) — ESP8266 系統（記憶體、GPIO/計時器/UART、VGA/PS-2 周邊、映像載入）
+- [`sim/xtensa.js`](sim/xtensa.js) — Xtensa LX106 指令集解譯器（純 JS 版核心）
+- [`sim/esp8266.js`](sim/esp8266.js) — ESP8266 系統（純 JS 版核心）
+- [`sim/sim.c`](sim/sim.c) — WebAssembly 版核心（Xtensa + ESP8266，C）
 - [`firmware/`](firmware/) — 真實 ESP8266 韌體映像（`*.img`）與 C 原始碼、建置腳本
 - [`screenshots/`](screenshots/) — 驗證截圖
 - [`hardwaredesign.html`](hardwaredesign.html) — 硬體設計書（純硬體精修版，純 HTML+JS，無圖片）

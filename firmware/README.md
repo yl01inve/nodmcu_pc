@@ -1,7 +1,7 @@
 # NodeMCU PC 韌體（真實 ESP8266 機器碼）
 
 此目錄放的是**真正的 ESP8266 韌體映像**（`.img`，`0xE9` 開頭；`.bin` 為其平坦版本）。
-模擬器 `simulator.html` 內建 **Xtensa LX106 指令集解譯器**，會把這些映像**逐條機器碼執行**
+網頁模擬器內建 **Xtensa LX106 指令集解譯器**，會把這些映像**逐條機器碼執行**
 （不是 JS 示範程式）——等同把映像燒進真晶片。
 
 映像透過面板的「韌體上傳 / 燒錄」載入（拖放或選擇檔案 + 範例下拉選單）。
@@ -13,12 +13,14 @@
 | `ddfighter.img` | **DDFIGHTER 1 格鬥遊戲**（內建預設）：真實 CPU 執行的格鬥遊戲 |
 | `bios.img` | BIOS：文字模式終端，含 PS/2 掃描碼解碼與指令列 |
 | `bars.img` | 8 色條測試圖 + 移動方塊（驗證 VGA 逐腳輸出） |
-| `src/ddfighter.c` | 格鬥遊戲原始碼（C，掃線繪製） |
+| `src/ddfighter.c` | 格鬥遊戲原始碼（C，framebuffer + FRC1 計時器 ISR 掃出） |
 | `src/ddf_data.h` | 遊戲資料（CHR-ROM、名稱表、招式表；由原始資料產生） |
 | `src/bios.c` | BIOS 原始碼（C） |
 | `src/bars.c` | 色條原始碼（C） |
+| `src/vga256.c` | VGA 時序測試圖形（espvgax2 時序，256×192 色條） |
+| `src/vga.c` / `src/vga.h` | 共用 VGA 輸出模組（framebuffer + 逐行產生器） |
 | `src/font.c` | 8×16 點陣字型（ASCII 32–126） |
-| `src/start.S` | 開機向量與 BSS 清除 |
+| `src/start.S` | 開機向量、BSS 清除、中斷向量表與 ISR 進入/返回 |
 | `src/linker.ld` | 連結腳本（IRAM 放碼、DRAM 放資料） |
 | `src/elf2image.py` | ELF → ESP8266 `0xE9` 映像轉換（等同 esptool） |
 | `src/build.sh` | 建置腳本 |
@@ -59,14 +61,18 @@ cd src && ./build.sh        # 產出 bios.img / bars.img / ddfighter.img
 **DDFIGHTER 1** 格鬥遊戲的原生移植（遊戲邏輯與美術移植自 YuLiangSun 的 DDFIGHTER1，GPL-3.0）。
 這是**真實 ESP8266 機器碼**，透過 CPU 執行，而非 JS 示範程式。
 
-- **無 framebuffer**：每一條掃描線即時由 CHR-ROM 圖磚、名稱表、血條與角色 metasprite 合成
-  （320×240 中的世界為 256 寬、置中），再逐像素送 GPIO。
-- 遊戲資料（8192 B CHR-ROM、6 張 1024 B 名稱表、招式/角色/素材表）置於 DRAM 的 `.rodata` 段。
+- **framebuffer + 計時器 ISR 掃出**：前景主迴圈把整個畫面算進 320×240 framebuffer，
+  再由 **FRC1 計時器中斷（level-1 ISR）** 每 2560 cycles（=31.25 kHz 掃描線、525 行、59.5 Hz）
+  把該行掃出 GPIO，因此輸出**有效 VGA 時序**，前景可持續執行遊戲邏輯。
+- 背景為靜態，於切換場景時**解碼一次**成 2bpp 打包緩衝，之後每格只查表展開（見 `src/OPTIMIZATION.md`）。
+- 遊戲資料（8192 B CHR-ROM、6 張 1024 B 名稱表、招式/角色/素材表）置於 **flash（`.irom0`）**；
+  framebuffer 與打包背景置於 DRAM。
 - 狀態機：標題 / 選角 / 開場 / 對戰 / KO / 賽末；招式、AI、受擊判定、投射物、特效、
   HP / 氣條 / 回合數一應俱全。
 - PS/2 輸入：方向鍵＝移動、`Z`＝A、`X`＝B、`Enter`＝START、`Shift`＝SELECT；
   第二位玩家為 `W/A/S/D`＋`U/O/P/H`。（1P vs CPU 為預設模式。）
-- 由於渲染散佈於掃描期間，PS/2 於**每一掃描線與每個輸出像素**中密集輪詢以避免漏緣。
+- PS/2 於**每條掃描線（輸出 ISR 內）與前景迴圈**中輪詢以避免漏緣。
+- 效能：80 MHz 下對戰約 56 fps（掃出固定 59.5 Hz）；詳見 `src/OPTIMIZATION.md`。
 
 > 公平使用聲明：Double Dragon 為 Technos Japan 之商標；本移植之 sprite 僅為非商業致敬。
 
