@@ -22,6 +22,9 @@
   }
   header h1{margin:0 0 3px; font-size:20px; letter-spacing:.5px;}
   header p{margin:0; color:var(--muted); font-size:12.5px;}
+  .ver{display:inline-block; font-size:12px; font-weight:600; letter-spacing:.5px;
+    color:#fff; background:#1f6feb; border-radius:6px; padding:2px 9px;
+    vertical-align:middle; margin-left:9px;}
   .wrap{max-width:1180px; margin:0 auto; padding:20px 18px 70px;}
   .layout{display:grid; grid-template-columns:minmax(0,1.15fr) minmax(280px,1fr); gap:18px; align-items:start;}
   @media (max-width:900px){ .layout{grid-template-columns:1fr;} }
@@ -126,7 +129,7 @@
 </head>
 <body>
 <header>
-  <h1>NodeMCU PC — 網頁模擬器</h1>
+  <h1>NodeMCU PC — 網頁模擬器 <span class="ver" title="網頁版本（用於比對快取）">v2.1 · 2026-12-25</span></h1>
   <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）</p>
 </header>
 

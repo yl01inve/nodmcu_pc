@@ -9,6 +9,9 @@
        display:flex;min-height:100vh;align-items:center;justify-content:center;}
   .box{text-align:center;padding:40px;}
   h1{font-size:26px;margin:0 0 10px;}
+  .ver{display:inline-block; font-size:13px; font-weight:600; letter-spacing:.5px;
+    color:#fff; background:#1f6feb; border-radius:6px; padding:3px 10px;
+    vertical-align:middle; margin-left:10px;}
   p{color:#9aa4b2;margin:0 0 26px;}
   a{display:inline-block;background:#1f6feb;color:#fff;text-decoration:none;
     padding:12px 24px;border-radius:8px;font-size:16px;transition:.15s;}
@@ -20,7 +23,7 @@
 </head>
 <body>
   <div class="box">
-    <h1>NodeMCU PC</h1>
+    <h1>NodeMCU PC <span class="ver" title="網頁版本（用於比對快取）">v2.1 · 2026-12-25</span></h1>
     <p>VGA 8 色（3-bit DAC）· PS/2 鍵盤 — 純硬體精修版 · 核心為 WebAssembly</p>
     <a href="sim.html">開啟網頁模擬器（WebAssembly）▶</a>
     <a class="ghost" href="simulator.html">純 JS 版 →</a>
