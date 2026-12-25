@@ -1,0 +1,92 @@
+/* WebAssembly front-end: presents the SAME ESP8266 API as sim/esp8266.js but is
+   backed by the compiled Xtensa LX106 + ESP8266 core in sim/sim.wasm.
+   The host page (VGA canvas, PS/2 keyboard UI, panels) is unchanged. */
+(function (root) {
+"use strict";
+
+function ESPWasm(exp, opts) {
+  opts = opts || {};
+  this.exp = exp;
+  this.W = opts.w || 320;
+  this.H = opts.h || 240;
+  this._bc = opts.ps2BitCycles || 60;
+  exp.sim_set_ps2_bitcycles(this._bc);
+  this.mem = new Uint8Array(exp.memory.buffer);
+  this.fb = new Uint8Array(exp.memory.buffer, exp.sim_fb(), this.W * this.H);
+  this.cpu = { halted: false, cycles: 0, pc: 0 };
+  this.gpio_out = 0; this.gpio_en = 0; this.frames = 0;
+  this.onPs2Line = null; this.onUartTx = null;
+  var self = this;
+  this.ps2 = { clk: 1, data: 1 };
+  Object.defineProperty(this.ps2, "bitCycles", {
+    get: function () { return self._bc; },
+    set: function (v) { self._bc = v | 0; exp.sim_set_ps2_bitcycles(v | 0); }
+  });
+  exp.sim_init();
+  this._sync();
+}
+
+var P = ESPWasm.prototype;
+
+P._sync = function () {
+  var e = this.exp;
+  this.cpu.halted = !!e.sim_halted();
+  this.cpu.cycles = e.sim_cycles() >>> 0;
+  this.cpu.pc = e.sim_pc() >>> 0;
+  this.gpio_out = e.sim_gpio_out() >>> 0;
+  this.frames = e.sim_frames() | 0;
+  this.ps2.clk = e.sim_ps2_clk() ? 1 : 0;
+  this.ps2.data = e.sim_ps2_data() ? 1 : 0;
+};
+
+P.reset = function () { this.exp.sim_reset(); this._sync(); };
+
+P.loadImage = function (bytes) {
+  var e = this.exp;
+  this.mem.set(bytes, e.sim_loadbuf());
+  e.sim_load(bytes.length);
+  this._sync();
+  return true;
+};
+
+P.run = function (maxCycles) {
+  this.exp.sim_run(maxCycles | 0);
+  this._sync();
+  return this.cpu.cycles;
+};
+
+P.ps2Send = function (scancodes) {
+  if (!Array.isArray(scancodes)) scancodes = [scancodes];
+  for (var i = 0; i < scancodes.length; i++) this.exp.sim_ps2_send(scancodes[i] & 0xFF);
+};
+
+root.WASM = root.WASM || {};
+
+/* Instantiate sim/sim.wasm and return { ESP8266, exports } via a Promise. */
+root.WASM.instantiate = function (url) {
+  var env = {
+    ps2_edge: function (clk, data) {
+      var s = root.NODMCU_SIM;
+      if (s && s.esp && s.esp.onPs2Line) s.esp.onPs2Line(clk, data);
+    },
+    uart_tx: function (b) {
+      var s = root.NODMCU_SIM;
+      if (s && s.esp && s.esp.onUartTx) s.esp.onUartTx(b);
+    }
+  };
+  var fetched = (typeof fetch !== "undefined")
+    ? fetch(url).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+    : Promise.resolve(require("fs").readFileSync(url.replace(/\?.*$/, "")));
+  return fetched
+    .then(function (buf) { return WebAssembly.instantiate(buf, { env: env }); })
+    .then(function (res) {
+      var exp = (res.instance || res).exports;
+      return {
+        exports: exp,
+        ESP8266: function (opts) { return new ESPWasm(exp, opts); }
+      };
+    });
+};
+
+if (typeof module !== "undefined") module.exports = root.WASM;
+})(typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : this));

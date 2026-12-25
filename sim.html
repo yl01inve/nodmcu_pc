@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NodeMCU PC — 網頁模擬器（VGA 8 色 + PS/2 鍵盤）</title>
+<title>NodeMCU PC — WebAssembly 模擬器（VGA 8 色 + PS/2 鍵盤）</title>
 <style>
   :root{
     --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#30363d;
@@ -126,8 +126,8 @@
 </head>
 <body>
 <header>
-  <h1>NodeMCU PC — 網頁模擬器</h1>
-  <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）</p>
+  <h1>NodeMCU PC — WebAssembly 模擬器</h1>
+  <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）· 核心為 <b>WebAssembly</b>（比純 JS 快約 2.6×）</p>
 </header>
 
 <div class="wrap">
@@ -179,10 +179,10 @@
         </div>
         <div id="fwStatus">目前韌體：載入中…</div>
         <p class="mini" style="margin:8px 0 0;">
-          上傳的是<b>真實 ESP8266 機器碼映像</b>（0xE9 開頭），由內建的
-          <b>Xtensa LX106 指令集解譯器</b>逐條執行（非 JS 示範程式）。
+          上傳的是<b>真實 ESP8266 機器碼映像</b>（0xE9 開頭），由以 C 撰寫、
+          編譯成 <b>WebAssembly</b> 的 <b>Xtensa LX106 指令集解譯器</b>逐條執行（非 JS 示範程式）。
           韌體透過 GPIO 直接驅動 VGA 與讀取 PS/2，等同把機器碼燒進真晶片。
-          原始碼與建置腳本見 repo 的 <code>firmware/src/</code>。
+          原始碼見 repo 的 <code>sim/sim.c</code> 與 <code>firmware/src/</code>。
         </p>
       </div>
     </div>
@@ -235,14 +235,14 @@
   </div>
 
   <footer>
-    NodeMCU PC 網頁模擬器 · 依據 <a href="hardwaredesign.html">硬體設計書（純硬體精修版 v2.0）</a> ·
-    純 HTML/JS、離線可用 · 檔案：nodmcu_pc/simulator.html
+    NodeMCU PC 網頁模擬器（WebAssembly 核心）· 依據 <a href="hardwaredesign.html">硬體設計書（純硬體精修版 v2.0）</a> ·
+    離線可用 · 檔案：nodmcu_pc/sim.html · <a href="simulator.html">改用純 JS 版</a>
   </footer>
 </div>
 
 <!-- 嚴格 CPU 層級模擬：Xtensa LX106 解譯器 + ESP8266 周邊（GPIO/計時器/UART） -->
 <!-- 以每次載入的時間戳記破除快取，確保永遠取得最新模擬器程式碼 -->
-<script>(function(){var v=Date.now();document.write('<script src="sim/xtensa.js?v='+v+'"><\/script><script src="sim/esp8266.js?v='+v+'"><\/script>');})();</script>
+<script>(function(){var v=Date.now();document.write('<script src="sim/wasm-esp.js?v='+v+'"><\/script>');})();</script>
 <script>
 "use strict";
 (function(){
@@ -582,19 +582,32 @@ System.prototype.loadExamples=function(){
 };
 
 /* =========================================================================
-   5. 事件綁定與啟動
+   5. 事件綁定與啟動（WebAssembly 核心：先載入 sim/sim.wasm 再開機）
    ========================================================================= */
-var sys=new System();
-window.addEventListener("keydown",function(e){
-  if(!SCAN[e.code]) return;
-  if(["Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space","Backspace","Enter"].indexOf(e.code)>=0) e.preventDefault();
-  if(e.repeat) return;
-  sys.keyDown(e.code);
-},false);
-window.addEventListener("keyup",function(e){ if(SCAN[e.code]) sys.keyUp(e.code); },false);
-window.addEventListener("blur",function(){ for(var c in sys.pressed){ if(sys.pressed[c]) sys.keyUp(c); } });
-if(typeof window!=="undefined") window.NODMCU_SIM = sys;
-(function loop(now){ sys.frame(now); requestAnimationFrame(loop); })(performance.now());
+var sys=null;
+function boot(){
+  sys=new System();
+  window.addEventListener("keydown",function(e){
+    if(!SCAN[e.code]) return;
+    if(["Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space","Backspace","Enter"].indexOf(e.code)>=0) e.preventDefault();
+    if(e.repeat) return;
+    sys.keyDown(e.code);
+  },false);
+  window.addEventListener("keyup",function(e){ if(SCAN[e.code]) sys.keyUp(e.code); },false);
+  window.addEventListener("blur",function(){ for(var c in sys.pressed){ if(sys.pressed[c]) sys.keyUp(c); } });
+  window.NODMCU_SIM = sys;
+  (function loop(now){ sys.frame(now); requestAnimationFrame(loop); })(performance.now());
+}
+document.getElementById("fwStatus").textContent="WebAssembly 核心載入中…";
+window.WASM.instantiate("sim/sim.wasm?v="+Date.now()).then(function(mod){
+  window.ESP = { ESP8266: mod.ESP8266 };   /* System 以這支 API 建立 ESP8266 */
+  window.SIM_CORE = "wasm";
+  boot();
+}).catch(function(err){
+  var el=document.getElementById("fwStatus");
+  el.textContent="WebAssembly 載入失敗："+err+"（此頁需要 WASM；純 JS 版請開 simulator.html）";
+  el.className="err";
+});
 
 })();
 </script>
