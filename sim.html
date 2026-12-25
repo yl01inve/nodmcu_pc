@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NodeMCU PC — 網頁模擬器（VGA 8 色 + PS/2 鍵盤）</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#30363d;
+    --fg:#e6edf3; --muted:#9aa4b2; --accent:#58a6ff; --accent2:#3fb950;
+    --warn:#f0883e; --err:#f85149; --code:#0b0f14;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:"Segoe UI","Noto Sans TC",Tahoma,Arial,sans-serif;
+    line-height:1.6; font-size:14px;
+  }
+  header{
+    background:linear-gradient(120deg,#161b22,#1f6feb22);
+    border-bottom:1px solid var(--line); padding:16px 24px;
+  }
+  header h1{margin:0 0 3px; font-size:20px; letter-spacing:.5px;}
+  header p{margin:0; color:var(--muted); font-size:12.5px;}
+  .wrap{max-width:1180px; margin:0 auto; padding:20px 18px 70px;}
+  .layout{display:grid; grid-template-columns:minmax(0,1.15fr) minmax(280px,1fr); gap:18px; align-items:start;}
+  @media (max-width:900px){ .layout{grid-template-columns:1fr;} }
+  .panel{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px;}
+  .panel h2{font-size:13px; letter-spacing:1px; text-transform:uppercase;
+    color:var(--muted); margin:0 0 12px; font-weight:600;}
+
+  /* ===== CRT / monitor ===== */
+  .monitor{
+    background:linear-gradient(180deg,#232a33,#12171d);
+    border:1px solid #2b333d; border-radius:14px; padding:16px 16px 10px;
+    box-shadow:0 12px 30px #0008, inset 0 0 0 1px #ffffff0a;
+  }
+  .screen-frame{
+    position:relative; background:#000; border-radius:10px; overflow:hidden;
+    border:2px solid #05070a; box-shadow:inset 0 0 60px #000, inset 0 0 6px #000;
+    aspect-ratio:4/3;
+  }
+  #screen{width:100%; height:100%; display:block; image-rendering:pixelated;
+    background:#000; filter:saturate(1.05) contrast(1.03);}
+  .scanlines{position:absolute; inset:0; pointer-events:none;
+    background:repeating-linear-gradient(to bottom,#0000 0 2px,#00000055 2px 3px);
+    mix-blend-mode:multiply; opacity:.5;}
+  .glass{position:absolute; inset:0; pointer-events:none;
+    background:radial-gradient(120% 90% at 50% 0%,#ffffff12,transparent 55%),
+               radial-gradient(140% 120% at 50% 120%,#00000066,transparent 60%);}
+  .off{position:absolute; inset:0; background:#000; display:none; align-items:center;
+    justify-content:center; color:#1c2230; font-size:12px; letter-spacing:2px;}
+  .off.show{display:flex;}
+  .brand{display:flex; justify-content:space-between; align-items:center;
+    color:#4b5563; font-size:10.5px; letter-spacing:3px; padding:8px 4px 0;}
+  .led{display:inline-block; width:8px; height:8px; border-radius:50%;
+    background:#333; margin-left:5px; vertical-align:middle; box-shadow:0 0 4px #000 inset;}
+  .led.on{background:#3fb950; box-shadow:0 0 8px #3fb950;}
+
+  /* ===== Toolbar ===== */
+  .toolbar{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center;}
+  button, .tbtn{background:var(--panel2); color:var(--fg); border:1px solid var(--line);
+    border-radius:7px; padding:7px 13px; font-size:12.5px; cursor:pointer; transition:.12s;}
+  button:hover, .tbtn:hover{background:#26304a; border-color:#3d4b66;}
+  button.pri{background:#1f6feb; border-color:#1f6feb;}
+  button.pri:hover{background:#388bfd;}
+  label.chk{display:flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; cursor:pointer;}
+
+  /* ===== Virtual keyboard ===== */
+  .kbd{background:linear-gradient(180deg,#20262e,#171c22); border:1px solid #2b333d;
+    border-radius:12px; padding:12px; box-shadow:0 10px 24px #0007, inset 0 1px 0 #ffffff10;}
+  .krow{display:flex; gap:6px; margin-bottom:6px;}
+  .krow:last-child{margin-bottom:0;}
+  .key{
+    flex:1 1 0; min-width:0; height:40px; display:flex; align-items:center; justify-content:center;
+    background:linear-gradient(180deg,#2c333d,#232a33); border:1px solid #39414c;
+    border-top-color:#454f5c; border-radius:7px; color:#dbe3ec; font-size:11.5px; font-weight:600;
+    cursor:pointer; user-select:none; touch-action:none; padding:0 2px; overflow:hidden;
+    box-shadow:0 2px 0 #00000055; transition:background .05s, transform .03s;
+  }
+  .key:hover{background:linear-gradient(180deg,#333c48,#28303b);}
+  .key.active{background:linear-gradient(180deg,#1f6feb,#1857bb); border-color:#58a6ff;
+    color:#fff; transform:translateY(1px); box-shadow:0 0 10px #1f6feb88 inset;}
+  .key.wide{flex:1.6 1 0;}
+  .key.wide2{flex:2.4 1 0;}
+  .key.wide3{flex:3.2 1 0;}
+  .key.gapleft{margin-left:10px;}
+
+  /* ===== Firmware upload ===== */
+  .drop{border:2px dashed #30363d; border-radius:10px; padding:16px 14px; text-align:center;
+    color:var(--muted); font-size:12.5px; background:#0d1117; transition:.15s;}
+  .drop.over{border-color:var(--accent); background:#1f6feb14; color:var(--fg);}
+  .drop .pick{display:inline-block; background:#1f6feb; color:#fff; border-radius:6px;
+    padding:5px 12px; cursor:pointer; font-size:12.5px; margin-left:6px;}
+  .drop .pick:hover{background:#388bfd;}
+  .fwrow{display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; align-items:center;}
+  select{background:var(--panel2); color:var(--fg); border:1px solid var(--line);
+    border-radius:7px; padding:7px 10px; font-size:12.5px; cursor:pointer;}
+  #fwStatus{margin-top:10px; font-family:Consolas,monospace; font-size:12px; color:var(--muted);}
+  #fwStatus.ok{color:var(--accent2);}
+  #fwStatus.err{color:var(--err);}
+
+  /* ===== Hardware panel ===== */
+  .pins{width:100%; border-collapse:collapse; font-size:12px;}
+  .pins td{padding:5px 6px; border-bottom:1px solid #222a33;}
+  .pins tr:last-child td{border-bottom:none;}
+  .gpio{font-family:Consolas,monospace; color:#79c0ff;}
+  .sig{font-family:Consolas,monospace; color:var(--muted);}
+  .pl{display:inline-block; width:10px; height:10px; border-radius:50%; background:#30363d;
+    border:1px solid #000; vertical-align:middle;}
+  .pl.hi{background:#3fb950; box-shadow:0 0 6px #3fb95088;}
+  .pl.lo{background:#21262d;}
+  .pl.red{background:#f85149; box-shadow:0 0 6px #f8514988;}
+  .pl.grn{background:#3fb950; box-shadow:0 0 6px #3fb95088;}
+  .pl.blu{background:#58a6ff; box-shadow:0 0 6px #58a6ff88;}
+  .status{margin-top:12px; font-family:Consolas,monospace; font-size:12px; color:var(--muted);}
+  .status b{color:var(--fg);}
+  .kv{display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed #222a33;}
+  .note{border-left:3px solid var(--warn); background:#f0883e14; padding:9px 12px;
+    border-radius:0 8px 8px 0; font-size:12px; color:#e8c9a8; margin-top:14px;}
+  footer{color:var(--muted); font-size:11.5px; text-align:center; border-top:1px solid var(--line);
+    padding:16px; margin-top:26px;}
+  a{color:var(--accent);}
+  .mini{font-size:11px; color:var(--muted);}
+</style>
+</head>
+<body>
+<header>
+  <h1>NodeMCU PC — 網頁模擬器</h1>
+  <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）</p>
+</header>
+
+<div class="wrap">
+  <div class="layout">
+
+    <!-- ============ LEFT: 螢幕 ============ -->
+    <div>
+      <div class="monitor">
+        <div class="screen-frame">
+          <canvas id="screen" width="320" height="240"></canvas>
+          <div class="scanlines"></div>
+          <div class="glass"></div>
+          <div class="off" id="powerOff">◦ NO SIGNAL</div>
+        </div>
+        <div class="brand">
+          <span>NODMCU&nbsp;PC&nbsp;·&nbsp;VGA&nbsp;8-COLOR</span>
+          <span>PWR/ACT<span class="led on" id="actLed"></span></span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button class="pri" id="btnReset">⟳ 重置 ESP8266</button>
+        <button id="btnPower">⏻ 電源 OFF</button>
+        <label class="chk"><input type="checkbox" id="chkSlow"> PS/2 慢動作（看位元）</label>
+        <label class="chk"><input type="checkbox" id="chkCRT" checked> 掃描線</label>
+      </div>
+
+      <!-- ============ 虛擬鍵盤 ============ -->
+      <div class="panel" style="margin-top:18px;">
+        <h2>實體 PS/2 鍵盤（虛擬硬體）</h2>
+        <div class="kbd" id="kbd"></div>
+        <p class="mini" style="margin:10px 0 0;">
+          以滑鼠按下 = Key Make（送 Set-2 掃描碼）· 放開 = Key Break（0xF0 + 掃描碼）。
+          也可直接用電腦鍵盤輸入；訊號會經由模擬的 PS/2 匯流排（CLK=GPIO0 / DATA=GPIO2）送進 ESP8266。
+        </p>
+      </div>
+
+      <!-- ============ 韌體上傳 ============ -->
+      <div class="panel" style="margin-top:18px;">
+        <h2>韌體上傳 / 燒錄（Firmware）</h2>
+        <div class="drop" id="drop">
+          拖放韌體映像（<code>.bin</code> / <code>.img</code>）到此，或
+          <label class="pick">選擇韌體映像<input type="file" id="fwFile" accept=".bin,.img" hidden></label>
+        </div>
+        <div class="fwrow">
+          <select id="fwSelect"><option value="">載入範例韌體…</option></select>
+          <button id="btnMonitor">重新載入內建 BIOS</button>
+          <button id="btnFwReset">重跑目前韌體</button>
+        </div>
+        <div id="fwStatus">目前韌體：載入中…</div>
+        <p class="mini" style="margin:8px 0 0;">
+          上傳的是<b>真實 ESP8266 機器碼映像</b>（0xE9 開頭），由內建的
+          <b>Xtensa LX106 指令集解譯器</b>逐條執行（非 JS 示範程式）。
+          韌體透過 GPIO 直接驅動 VGA 與讀取 PS/2，等同把機器碼燒進真晶片。
+          原始碼與建置腳本見 repo 的 <code>firmware/src/</code>。
+        </p>
+      </div>
+    </div>
+
+    <!-- ============ RIGHT: 硬體面板 ============ -->
+    <div>
+      <div class="panel">
+        <h2>腳位 / 訊號（即時）</h2>
+        <table class="pins">
+          <tr><td class="gpio">GPIO13 · D7</td><td class="sig">RED</td><td><span class="pl" id="pinR"></span></td></tr>
+          <tr><td class="gpio">GPIO14 · D5</td><td class="sig">GREEN</td><td><span class="pl" id="pinG"></span></td></tr>
+          <tr><td class="gpio">GPIO15 · D8</td><td class="sig">BLUE</td><td><span class="pl" id="pinB"></span></td></tr>
+          <tr><td class="gpio">GPIO5&nbsp;&nbsp;· D1</td><td class="sig">HSYNC</td><td><span class="pl" id="pinH"></span></td></tr>
+          <tr><td class="gpio">GPIO4&nbsp;&nbsp;· D2</td><td class="sig">VSYNC</td><td><span class="pl" id="pinV"></span></td></tr>
+          <tr><td class="gpio">GPIO0&nbsp;&nbsp;· D3</td><td class="sig">KB CLK</td><td><span class="pl" id="pinKC"></span></td></tr>
+          <tr><td class="gpio">GPIO2&nbsp;&nbsp;· D4</td><td class="sig">KB DATA</td><td><span class="pl" id="pinKD"></span></td></tr>
+        </table>
+        <p class="mini" style="margin:8px 0 0;">R/G/B 為掃描光束（減速顯示）上的 3-bit DAC 現值。</p>
+      </div>
+
+      <div class="panel" style="margin-top:18px;">
+        <h2>PS/2 匯流排監看</h2>
+        <div class="status">
+          <div class="kv"><span>Bus CLK / DATA</span><b id="busBits">1 / 1</b></div>
+          <div class="kv"><span>RX 狀態</span><b id="rxState">IDLE</b></div>
+          <div class="kv"><span>位元框</span><b id="frameBits">－</b></div>
+          <div class="kv"><span>最後掃描碼</span><b id="lastScan">－</b></div>
+          <div class="kv"><span>解碼金鑰</span><b id="lastKey">－</b></div>
+          <div class="kv"><span>已收位元組</span><b id="rxCount">0</b></div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-top:18px;">
+        <h2>模擬器說明</h2>
+        <p class="mini" style="margin:0 0 8px;">
+          <b>嚴格 CPU 層級模擬</b>：內建 <b>Xtensa LX106 指令集解譯器</b>（真實 16/24-bit 機器碼，
+          無高階取巧），以及 ESP8266 的 DRAM/IRAM/映像載入、GPIO、FRC 計時器與 UART。
+          畫面與鍵盤皆由執行中的<b>真實韌體機器碼</b>經 GPIO 驅動，用來驗證
+          <code>hardwaredesign.html</code> 所述的硬體：3-bit DAC + 獨立同步、PS/2 直連。
+        </p>
+        <div class="note">
+          驗證重點：鍵盤以真正的 <b>PS/2 Set-2 協定</b>（start/8 data/odd parity/stop）逐位元送上
+          CLK=GPIO0 / DATA=GPIO2，由韌體取樣解碼；畫面為 <b>8 色</b>（GPIO13/14/15 = R/G/B），
+          HSYNC=GPIO5 / VSYNC=GPIO4。內建 <b>DDFIGHTER 1</b> 格鬥遊戲（<code>firmware/src/ddfighter.c</code>）
+          與 BIOS（<code>firmware/src/bios.c</code>）皆以 <code>xtensa-lx106-elf-gcc</code>
+          編譯成真實 <code>0xE9</code> 映像後載入執行。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    NodeMCU PC 網頁模擬器 · 依據 <a href="hardwaredesign.html">硬體設計書（純硬體精修版 v2.0）</a> ·
+    純 HTML/JS、離線可用 · 檔案：nodmcu_pc/simulator.html
+  </footer>
+</div>
+
+<!-- 嚴格 CPU 層級模擬：Xtensa LX106 解譯器 + ESP8266 周邊（GPIO/計時器/UART） -->
+<!-- 以每次載入的時間戳記破除快取，確保永遠取得最新模擬器程式碼 -->
+<script>(function(){var v=Date.now();document.write('<script src="sim/xtensa.js?v='+v+'"><\/script><script src="sim/esp8266.js?v='+v+'"><\/script>');})();</script>
+<script>
+"use strict";
+(function(){
+/* =========================================================================
+   0. 8x16 點陣字型（由 DejaVu Sans Mono 產生的真實 bitmap ROM，base64）
+   ========================================================================= */
+var FONT_B64 = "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";
+var FONT = (function(){
+  var raw = atob(FONT_B64), a = new Uint8Array(raw.length);
+  for (var i=0;i<raw.length;i++) a[i]=raw.charCodeAt(i);
+  return a;                       /* 95 glyphs (ASCII 32..126) * 16 rows */
+})();
+
+/* =========================================================================
+   1. VGA 畫面：320x240、40 欄 x 15 列、每格 8x16、8 色
+   ========================================================================= */
+var COLS = 40, ROWS = 15, CW = 8, CH = 16;
+var SW = COLS*CW, SH = ROWS*CH;              /* 320 x 240 */
+var PALETTE = [                              /* index  = R | G<<1 | B<<2 */
+  [0,0,0],[255,0,0],[0,255,0],[255,255,0],
+  [0,0,255],[255,0,255],[0,255,255],[255,255,255]
+];
+
+function VGA(){
+  this.canvas = document.getElementById("screen");
+  this.ctx = this.canvas.getContext("2d");
+  this.ctx.imageSmoothingEnabled = false;
+  this.img = this.ctx.createImageData(SW, SH);
+  this.buf = new Uint8Array(SW*SH);          /* 顏色索引 0..7 */
+  this.clear(0);
+}
+VGA.prototype.clear = function(c){ this.buf.fill(c|0); };
+VGA.prototype.px = function(x,y,c){ if(x>=0&&x<SW&&y>=0&&y<SH) this.buf[y*SW+x]=c; };
+VGA.prototype.glyph = function(cx,cy,ch,fg,bg){
+  var code = ch.charCodeAt(0);
+  if(code<32||code>126) code=63;
+  var gi=(code-32)*16;
+  var ox=cx*CW, oy=cy*CH;
+  for(var y=0;y<16;y++){
+    var bits=FONT[gi+y];
+    for(var x=0;x<8;x++){
+      this.buf[(oy+y)*SW+(ox+x)] = (bits>>(7-x))&1 ? fg : bg;
+    }
+  }
+};
+VGA.prototype.glyphPx = function(px,py,ch,fg,bg){   /* 以像素左上角繪字（含邊界檢查） */
+  var code = ch.charCodeAt(0);
+  if(code<32||code>126) code=63;
+  var gi=(code-32)*16;
+  px|=0; py|=0;
+  for(var y=0;y<16;y++){
+    var yy=py+y; if(yy<0||yy>=SH) continue;
+    var bits=FONT[gi+y];
+    for(var x=0;x<8;x++){ var xx=px+x; if(xx<0||xx>=SW) continue;
+      this.buf[yy*SW+xx] = (bits>>(7-x))&1 ? fg : bg; }
+  }
+};
+VGA.prototype.present = function(){
+  var d=this.img.data, b=this.buf, p=PALETTE;
+  for(var i=0,j=0;i<b.length;i++,j+=4){
+    var c=p[b[i]]; d[j]=c[0]; d[j+1]=c[1]; d[j+2]=c[2]; d[j+3]=255;
+  }
+  this.ctx.putImageData(this.img,0,0);
+};
+
+/* =========================================================================
+   2. PS/2 掃描碼表（Set-2）— 實際解碼在 ESP8266 韌體內以 GPIO 取樣；
+      此表供虛擬鍵盤送碼與面板顯示使用。
+   ========================================================================= */
+var SCAN = {
+  "Digit1":{m:[0x16],n:"1",s:"!",d:"1"},"Digit2":{m:[0x1E],n:"2",s:"@",d:"2"},
+  "Digit3":{m:[0x26],n:"3",s:"#",d:"3"},"Digit4":{m:[0x25],n:"4",s:"$",d:"4"},
+  "Digit5":{m:[0x2E],n:"5",s:"%",d:"5"},"Digit6":{m:[0x36],n:"6",s:"^",d:"6"},
+  "Digit7":{m:[0x3D],n:"7",s:"&",d:"7"},"Digit8":{m:[0x3E],n:"8",s:"*",d:"8"},
+  "Digit9":{m:[0x46],n:"9",s:"(",d:"9"},"Digit0":{m:[0x45],n:"0",s:")",d:"0"},
+  "Minus":{m:[0x4E],n:"-",s:"_",d:"-"},"Equal":{m:[0x55],n:"=",s:"+",d:"="},
+  "Backquote":{m:[0x0E],n:"`",s:"~",d:"`"},
+  "KeyQ":{m:[0x15],n:"q",s:"Q",d:"Q"},"KeyW":{m:[0x1D],n:"w",s:"W",d:"W"},
+  "KeyE":{m:[0x24],n:"e",s:"E",d:"E"},"KeyR":{m:[0x2D],n:"r",s:"R",d:"R"},
+  "KeyT":{m:[0x2C],n:"t",s:"T",d:"T"},"KeyY":{m:[0x35],n:"y",s:"Y",d:"Y"},
+  "KeyU":{m:[0x3C],n:"u",s:"U",d:"U"},"KeyI":{m:[0x43],n:"i",s:"I",d:"I"},
+  "KeyO":{m:[0x44],n:"o",s:"O",d:"O"},"KeyP":{m:[0x4D],n:"p",s:"P",d:"P"},
+  "BracketLeft":{m:[0x54],n:"[",s:"{",d:"["},"BracketRight":{m:[0x5B],n:"]",s:"}",d:"]"},
+  "Backslash":{m:[0x5D],n:"\\",s:"|",d:"\\"},
+  "KeyA":{m:[0x1C],n:"a",s:"A",d:"A"},"KeyS":{m:[0x1B],n:"s",s:"S",d:"S"},
+  "KeyD":{m:[0x23],n:"d",s:"D",d:"D"},"KeyF":{m:[0x2B],n:"f",s:"F",d:"F"},
+  "KeyG":{m:[0x34],n:"g",s:"G",d:"G"},"KeyH":{m:[0x33],n:"h",s:"H",d:"H"},
+  "KeyJ":{m:[0x3B],n:"j",s:"J",d:"J"},"KeyK":{m:[0x42],n:"k",s:"K",d:"K"},
+  "KeyL":{m:[0x4B],n:"l",s:"L",d:"L"},
+  "Semicolon":{m:[0x4C],n:";",s:":",d:";"},"Quote":{m:[0x52],n:"'",s:"\"",d:"'"},
+  "KeyZ":{m:[0x1A],n:"z",s:"Z",d:"Z"},"KeyX":{m:[0x22],n:"x",s:"X",d:"X"},
+  "KeyC":{m:[0x21],n:"c",s:"C",d:"C"},"KeyV":{m:[0x2A],n:"v",s:"V",d:"V"},
+  "KeyB":{m:[0x32],n:"b",s:"B",d:"B"},"KeyN":{m:[0x31],n:"n",s:"N",d:"N"},
+  "KeyM":{m:[0x3A],n:"m",s:"M",d:"M"},
+  "Comma":{m:[0x41],n:",",s:"<",d:","},"Period":{m:[0x49],n:".",s:">",d:"."},
+  "Slash":{m:[0x4A],n:"/",s:"?",d:"/"},
+  "Space":{m:[0x29],n:" ",s:" ",d:"Space"},
+  "Enter":{m:[0x5A],n:"\n",d:"Enter"},
+  "Backspace":{m:[0x66],n:"\b",d:"⌫"},
+  "Tab":{m:[0x0D],n:"\t",d:"Tab"},
+  "Escape":{m:[0x76],d:"Esc"},
+  "CapsLock":{m:[0x58],d:"Caps"},
+  "ShiftLeft":{m:[0x12],d:"Shift"},"ShiftRight":{m:[0x59],d:"Shift"},
+  "ControlLeft":{m:[0x14],d:"Ctrl"},"AltLeft":{m:[0x11],d:"Alt"},
+  "AltRight":{m:[0xE0,0x11],d:"AltGr"},
+  "ArrowUp":{m:[0xE0,0x75],d:"▲"},"ArrowDown":{m:[0xE0,0x72],d:"▼"},
+  "ArrowLeft":{m:[0xE0,0x6B],d:"◀"},"ArrowRight":{m:[0xE0,0x74],d:"▶"}
+};
+var MAKE_MAP = {};
+(function(){
+  for(var code in SCAN){
+    var k=SCAN[code], m=k.m, ext=(m.length>1), last=m[m.length-1];
+    MAKE_MAP[(ext?"E":"")+last]=k;
+  }
+})();
+function SCAN_BY_MAKE(byte, ext){ return MAKE_MAP[(ext?"E":"")+byte] || null; }
+
+/* 鍵盤 UI 版面 */
+var KB_ROWS = [
+  ["Digit1","Digit2","Digit3","Digit4","Digit5","Digit6","Digit7","Digit8","Digit9","Digit0","Minus","Equal","Backspace"],
+  ["Tab","KeyQ","KeyW","KeyE","KeyR","KeyT","KeyY","KeyU","KeyI","KeyO","KeyP","BracketLeft","BracketRight","Backslash"],
+  ["CapsLock","KeyA","KeyS","KeyD","KeyF","KeyG","KeyH","KeyJ","KeyK","KeyL","Semicolon","Quote","Enter"],
+  ["ShiftLeft","KeyZ","KeyX","KeyC","KeyV","KeyB","KeyN","KeyM","Comma","Period","Slash","ShiftRight"],
+  ["ControlLeft","AltLeft","Space","AltRight","ArrowLeft","ArrowUp","ArrowDown","ArrowRight"]
+];
+var WIDE = {Backspace:2,Tab:2,CapsLock:2,ShiftLeft:2,ShiftRight:2,Enter:2,Space:4,
+  ControlLeft:1.6,AltLeft:1.6,AltRight:1.6};
+
+/* =========================================================================
+   4. 系統整合：嚴格 CPU 層級模擬
+      — 執行真實 ESP8266 機器碼（.bin/.img，0xE9 映像）
+      — VGA 由 GPIO13/14/15 + HSYNC/VSYNC 逐像素驅動
+      — PS/2 鍵盤由 GPIO0/GPIO2 以掃描方式讀入（解碼在韌體內）
+   ========================================================================= */
+var EXAMPLE_FW = [
+  { file:"ddfighter.img", label:"範例：DDFIGHTER 1 格鬥遊戲（ddfighter.img）" },
+  { file:"bios.img", label:"範例：BIOS 文字終端（bios.img）" },
+  { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.img）" }
+];
+
+function System(){
+  var self=this;
+  this.vga = new VGA();
+  this.esp = new window.ESP.ESP8266({ w:SW, h:SH, ps2BitCycles:30000 });
+  this.power = true; this.t = 0; this.lastNow = null; this.pressed = {};
+  this.fwName = "（無）"; this.fwSrc = null;
+  /* PS/2 監看（面板顯示用） */
+  this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxByte=0; this.rxParity=0;
+  this.shiftL=false; this.shiftR=false; this.caps=false; this.ext=false; this.brk=false;
+  this.rxState="IDLE"; this.frameBits="-"; this.lastScan="-"; this.lastKeyText="－"; this.received=0;
+  this.esp.onPs2Line = function(clk,data){ self.ps2Line(clk,data); };
+  this.buildKeyboard();
+  this.bindEvents();
+  this.loadDefaultFirmware();
+}
+
+System.prototype.setStatus=function(text,cls){
+  var e=document.getElementById("fwStatus"); e.textContent=text; e.className=cls||"";
+};
+
+/* --- 韌體（位元組）載入 --- */
+System.prototype.loadFirmwareBytes=function(bytes,name){
+  this.esp.reset();
+  this.esp.loadImage(bytes);
+  this.fwSrc=bytes; this.fwName=name;
+  this.setStatus("目前韌體："+name+"（"+bytes.length+" bytes · ESP8266 CPU 執行中）","ok");
+};
+System.prototype.loadDefaultFirmware=function(){
+  var self=this;
+  this.setStatus("載入內建 DDFIGHTER 1…","");
+  fetch("firmware/ddfighter.img").then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), "內建 DDFIGHTER 1（ddfighter.img）"); })
+    .catch(function(){ self.setStatus("無法載入內建韌體（請由下方上傳 .bin/.img）","err"); });
+};
+
+/* --- PS/2 監看解碼（僅供面板；實際解碼在韌體） --- */
+System.prototype.ps2Line=function(clk,data){
+  var from=this.pclk; this.pclk=clk; this.pdata=data;
+  if(!(from===1 && clk===0)) return;                 /* CLK 下降緣取樣 */
+  if(!this.rxActive){
+    if(data===0){ this.rxActive=true; this.rxBit=1; this.rxByte=0; this.rxParity=0; this.rxState="START"; this.frameBits="S"; }
+    else this.rxState="IDLE";
+    return;
+  }
+  if(this.rxBit<=8){ if(data) this.rxByte|=(1<<(this.rxBit-1)); this.rxBit++; this.rxState="DATA"; this.frameBits+=(data?"1":"0"); return; }
+  if(this.rxBit===9){ this.rxParity=data?1:0; this.frameBits+="P"; this.rxBit++; this.rxState="PARITY"; return; }
+  this.frameBits+="T";
+  var ones=0,tmp=this.rxByte; while(tmp){ ones+=tmp&1; tmp>>=1; } ones+=this.rxParity;
+  var ok=(ones%2===1)&&(data===1);
+  this.rxActive=false; this.rxBit=0;
+  if(ok) this.rxByteReceived(this.rxByte); else this.rxState="ERROR";
+};
+System.prototype.rxByteReceived=function(byte){
+  this.received++;
+  this.lastScan="$"+byte.toString(16).toUpperCase().padStart(2,"0");
+  this.rxState="OK";
+  if(byte===0xE0){ this.ext=true; return; }
+  if(byte===0xF0){ this.brk=true; return; }
+  var ext=this.ext, brk=this.brk; this.ext=false; this.brk=false;
+  if(!ext&&byte===0x12){ this.shiftL=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
+  if(!ext&&byte===0x59){ this.shiftR=!brk; this.lastKeyText=brk?"SHIFT↑":"SHIFT↓"; return; }
+  if(!ext&&byte===0x58){ if(!brk) this.caps=!this.caps; this.lastKeyText="CAPS"; return; }
+  var key=SCAN_BY_MAKE(byte,ext); if(!key){ this.lastKeyText="?"; return; }
+  this.lastKeyText=key.d;
+};
+
+/* --- 執行與畫面 --- */
+System.prototype.stepCPU=function(){
+  if(!this.power) return;
+  var c=this.esp.cpu, deadline=performance.now()+12;   /* 每個影格約執行 12ms 的模擬 */
+  do { this.esp.run(250000); } while(!c.halted && performance.now()<deadline);
+};
+System.prototype.render=function(){
+  var v=this.vga;
+  if(!this.power){ v.clear(0); v.present(); return; }
+  v.buf.set(this.esp.fb);
+  v.present();
+};
+System.prototype.frame=function(now){
+  if(this.lastNow==null) this.lastNow=now;
+  var dt=now-this.lastNow; this.lastNow=now;
+  if(dt<0) dt=0; if(dt>100) dt=100;
+  if(this.power){ this.t+=dt; this.stepCPU(); }
+  this.render();
+  this.updatePanel(now);
+};
+System.prototype.updatePanel=function(now){
+  var g=function(id,on){ var e=document.getElementById(id); if(e) e.classList.toggle("hi",!!on); };
+  var gc=function(id,cls,on){ var e=document.getElementById(id); if(e) e.classList.toggle(cls,!!on); };
+  var out=this.esp.gpio_out;
+  gc("pinR","red", this.power && (out&(1<<13)));
+  gc("pinG","grn", this.power && (out&(1<<14)));
+  gc("pinB","blu", this.power && (out&(1<<15)));
+  g("pinH", this.power && (out&(1<<5)));
+  g("pinV", this.power && (out&(1<<4)));
+  g("pinKC", this.power && this.esp.ps2.clk);
+  g("pinKD", this.power && this.esp.ps2.data);
+  document.getElementById("actLed").classList.toggle("on", this.power && (Math.floor(this.t/300)%2)===0);
+  document.getElementById("busBits").textContent=(this.power?this.esp.ps2.clk:1)+" / "+(this.power?this.esp.ps2.data:1);
+  document.getElementById("rxState").textContent=this.power?this.rxState:"POWER OFF";
+  document.getElementById("frameBits").textContent=this.power?this.frameBits:"－";
+  document.getElementById("lastScan").textContent=this.lastScan;
+  document.getElementById("lastKey").textContent=this.lastKeyText;
+  document.getElementById("rxCount").textContent=this.received;
+};
+
+/* --- 電源 / 重置 --- */
+System.prototype.reset=function(){
+  this.esp.reset();
+  this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxState="IDLE"; this.frameBits="-";
+  this.lastScan="-"; this.lastKeyText="－"; this.received=0; this.ext=false; this.brk=false;
+  for(var c in this.pressed){ if(this.pressed[c]) this.keyUp(c); }
+  document.getElementById("powerOff").classList.remove("show");
+  this.power=true;
+  document.getElementById("btnPower").textContent="⏻ 電源 OFF";
+  if(this.fwSrc) this.loadFirmwareBytes(this.fwSrc, this.fwName);
+};
+System.prototype.powerToggle=function(){
+  this.power=!this.power;
+  document.getElementById("powerOff").classList.toggle("show",!this.power);
+  document.getElementById("btnPower").textContent=this.power?"⏻ 電源 OFF":"⏻ 電源 ON";
+};
+
+/* --- 虛擬鍵盤 --- */
+System.prototype.buildKeyboard=function(){
+  var kbd=document.getElementById("kbd"), self=this;
+  KB_ROWS.forEach(function(row){
+    var r=document.createElement("div"); r.className="krow";
+    row.forEach(function(code){
+      var k=SCAN[code]; if(!k) return;
+      var el=document.createElement("div");
+      el.className="key";
+      if(WIDE[code]) el.style.flex=WIDE[code]+" 1 0";
+      el.textContent=k.d||code;
+      el.setAttribute("data-code",code);
+      el.addEventListener("pointerdown",function(e){ e.preventDefault(); self.keyDown(code); });
+      el.addEventListener("pointerup",function(e){ e.preventDefault(); self.keyUp(code); });
+      el.addEventListener("pointerleave",function(){ if(self.pressed[code]) self.keyUp(code); });
+      el.addEventListener("pointercancel",function(){ if(self.pressed[code]) self.keyUp(code); });
+      r.appendChild(el);
+    });
+    kbd.appendChild(r);
+  });
+};
+System.prototype.keyDown=function(code){
+  if(!this.power || this.pressed[code]) return;
+  var k=SCAN[code]; if(!k) return;
+  this.pressed[code]=true;
+  var el=document.querySelector('.key[data-code="'+code+'"]'); if(el) el.classList.add("active");
+  this.esp.ps2Send(k.m);
+};
+System.prototype.keyUp=function(code){
+  if(!this.pressed[code]) return;
+  var k=SCAN[code]; if(!k) return;
+  this.pressed[code]=false;
+  var el=document.querySelector('.key[data-code="'+code+'"]'); if(el) el.classList.remove("active");
+  this.esp.ps2Send([0xF0].concat(k.m));
+};
+
+/* --- 事件 --- */
+System.prototype.bindEvents=function(){
+  var self=this;
+  document.getElementById("btnReset").addEventListener("click",function(){ self.reset(); });
+  document.getElementById("btnPower").addEventListener("click",function(){ self.powerToggle(); });
+  document.getElementById("chkSlow").addEventListener("change",function(e){ self.esp.ps2.bitCycles = e.target.checked?240000:30000; });
+  document.getElementById("chkCRT").addEventListener("change",function(e){ document.querySelector(".scanlines").style.display=e.target.checked?"block":"none"; });
+  document.getElementById("btnMonitor").addEventListener("click",function(){ self.loadDefaultFirmware(); });
+  document.getElementById("btnFwReset").addEventListener("click",function(){ if(self.fwSrc) self.loadFirmwareBytes(self.fwSrc,self.fwName); });
+  var file=document.getElementById("fwFile");
+  file.addEventListener("change",function(e){ var f=e.target.files[0]; if(f) self.readFwFile(f); });
+  var drop=document.getElementById("drop");
+  drop.addEventListener("dragover",function(e){ e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave",function(){ drop.classList.remove("over"); });
+  drop.addEventListener("drop",function(e){
+    e.preventDefault(); drop.classList.remove("over");
+    if(e.dataTransfer && e.dataTransfer.files[0]) self.readFwFile(e.dataTransfer.files[0]);
+  });
+  this.loadExamples();
+};
+System.prototype.readFwFile=function(file){
+  var self=this, rd=new FileReader();
+  rd.onload=function(){ self.loadFirmwareBytes(new Uint8Array(rd.result), file.name); };
+  rd.onerror=function(){ self.setStatus("讀取檔案失敗","err"); };
+  rd.readAsArrayBuffer(file);
+};
+System.prototype.loadExamples=function(){
+  var self=this, sel=document.getElementById("fwSelect");
+  EXAMPLE_FW.forEach(function(ex){
+    var o=document.createElement("option"); o.value=ex.file; o.textContent=ex.label; sel.appendChild(o);
+  });
+  sel.addEventListener("change",function(){
+    var file=sel.value; if(!file) return;
+    fetch("firmware/"+file).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(function(buf){ self.loadFirmwareBytes(new Uint8Array(buf), file); })
+      .catch(function(){ self.setStatus("無法載入 "+file,"err"); });
+  });
+};
+
+/* =========================================================================
+   5. 事件綁定與啟動
+   ========================================================================= */
+var sys=new System();
+window.addEventListener("keydown",function(e){
+  if(!SCAN[e.code]) return;
+  if(["Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space","Backspace","Enter"].indexOf(e.code)>=0) e.preventDefault();
+  if(e.repeat) return;
+  sys.keyDown(e.code);
+},false);
+window.addEventListener("keyup",function(e){ if(SCAN[e.code]) sys.keyUp(e.code); },false);
+window.addEventListener("blur",function(){ for(var c in sys.pressed){ if(sys.pressed[c]) sys.keyUp(c); } });
+if(typeof window!=="undefined") window.NODMCU_SIM = sys;
+(function loop(now){ sys.frame(now); requestAnimationFrame(loop); })(performance.now());
+
+})();
+</script>
+</body>
+</html>
