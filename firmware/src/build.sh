@@ -13,8 +13,8 @@ build() { # <name> <sources...>
   rm -f "$name.elf" "$name.bin" "$name.img"
 }
 
-build bios bios.c font.c
-build bars bars.c
+build bios bios.c font.c vga.c
+build bars bars.c vga.c
 build ddfighter ddfighter.c
-build vga256 vga256.c
+build vga256 vga256.c vga.c
 echo "built bios.img + bars.img + ddfighter.img + vga256.img (in repo firmware/)"
