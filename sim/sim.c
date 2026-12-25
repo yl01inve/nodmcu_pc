@@ -165,9 +165,42 @@ static void wr32(u32 a, u32 v) {
   wr8(a + 2, (v >> 16) & 0xFF); wr8(a + 3, (v >> 24) & 0xFF);
 }
 
+/* ---------------- VGA timing analyzer (timing-strict measurement) ----------------
+ * Measures the REAL HSYNC/VSYNC edge timing (in CPU cycles) produced by the
+ * firmware, so we can check it against a real VGA mode.  Negative sync
+ * (idle high, pulse low): falling edge = start of sync pulse. */
+static u32 hz_hsync_last, hz_hsync_period, hz_hsync_low_start, hz_hsync_low;
+static u32 hz_vsync_last, hz_vsync_period;
+static u32 hz_lines_frame, hz_lines_this;
+static u32 hz_hsync_sum, hz_hsync_n;         /* averaging within a frame */
+static int hz_h_level = 1, hz_v_level = 1;
+
+static void vgaSync(u32 prev, u32 cur) {
+  int ph = (int)((prev >> 5) & 1), ch = (int)((cur >> 5) & 1);
+  int pv = (int)((prev >> 4) & 1), cv = (int)((cur >> 4) & 1);
+  if (ph && !ch) {                                  /* HSYNC falling */
+    u32 now = cycles;
+    if (hz_hsync_last) { hz_hsync_period = now - hz_hsync_last; hz_hsync_sum += hz_hsync_period; hz_hsync_n++; }
+    hz_hsync_last = now; hz_hsync_low_start = now; hz_lines_this++;
+  } else if (!ph && ch) {                           /* HSYNC rising */
+    hz_hsync_low = cycles - hz_hsync_low_start;
+  }
+  if (pv && !cv) {                                  /* VSYNC falling */
+    u32 now = cycles;
+    if (hz_vsync_last) {
+      hz_vsync_period = now - hz_vsync_last;
+      hz_lines_frame = hz_lines_this;
+      if (hz_hsync_n) { hz_hsync_period = hz_hsync_sum / hz_hsync_n; }
+    }
+    hz_vsync_last = now; hz_lines_this = 0; hz_hsync_sum = 0; hz_hsync_n = 0;
+  }
+  hz_h_level = ch; hz_v_level = cv;
+}
+
 /* ---------------- GPIO + VGA beam ---------------- */
 static void gpioSet(u32 cur, int wroteOut) {
   u32 prev = gpio_out; gpio_out = cur;
+  vgaSync(prev, cur);
   if ((prev & 0x20u) && !(cur & 0x20u)) { beamX = 0; beamY++; }
   if ((prev & 0x10u) && !(cur & 0x10u)) { beamX = 0; beamY = -1; vsyncActive = 1; gframes++; }
   hsync = (int)((cur >> 5) & 1); vsync = (int)((cur >> 4) & 1);
@@ -188,6 +221,7 @@ static void gpioReg(u32 off, u32 v) {
     case 0x05: gpio_en &= ~v; break;
     default: break;
   }
+  vgaSync(prev, gpio_out);
   u32 cur = gpio_out;
   if ((prev & (1u << 5)) && !(cur & (1u << 5))) { beamX = 0; beamY++; }             /* hsync 1->0 */
   if ((prev & (1u << 4)) && !(cur & (1u << 4))) { beamX = 0; beamY = -1; vsyncActive = 1; gframes++; }
@@ -525,3 +559,11 @@ u32 sim_trap_word(void) { return trap_word; }
 u32 sim_trap_pc(void) { return trap_pc; }
 u32 sim_peek32(u32 a) { return rd32(a); }   /* debug/verification: read by CPU address */
 int sim_peek8(u32 a) { return (int)rd8(a); }
+
+/* VGA timing analyzer: report the firmware's REAL sync timing (in CPU cycles) */
+u32 sim_hsync_period(void) { return hz_hsync_period; }
+u32 sim_vsync_period(void) { return hz_vsync_period; }
+u32 sim_hsync_low(void) { return hz_hsync_low; }
+u32 sim_lines_per_frame(void) { return hz_lines_frame; }
+int sim_hsync_level(void) { return hz_h_level; }
+int sim_vsync_level(void) { return hz_v_level; }
