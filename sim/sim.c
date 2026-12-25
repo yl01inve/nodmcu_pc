@@ -4,6 +4,7 @@
    sim/esp8266.js (freestanding C, no libc).  Executes real firmware machine
    code; the host (JS) reads the framebuffer and drives the PS/2 device. */
 #include <stdint.h>
+#include "vgamon.h"
 typedef uint8_t  u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -516,6 +517,7 @@ void sim_reset(void) {
   frc1_load = frc1_ctrl = frc1_count = frc1_int = 0;
   frc2_load = frc2_ctrl = frc2_count = frc2_int = 0;
   uart_clkdiv = 0;
+  vgamon_reset();
   cpuReset();
 }
 
@@ -541,12 +543,16 @@ void sim_load(int n) {
   resetPc = IRAM_BASE;
 }
 
+static int mon_on = 0;
+void sim_mon_set(int on) { mon_on = on; vgamon_set_enabled(on); }
+
 u32 sim_run(int maxCycles) {
   u32 end = cycles + (u32)maxCycles;
   while (!halted && cycles < end) {
     step();
     if (ps2_bitIdx >= 0 || ps2_qw != ps2_qr || ps2_gap > 0) ps2Tick();
     else ps2_tick++;
+    if (mon_on) vgamon_advance(gpio_out);
     frc1_count++; frc2_count++;
   }
   return cycles;
@@ -580,3 +586,13 @@ u32 sim_hsync_low(void) { return hz_hsync_low; }
 u32 sim_lines_per_frame(void) { return hz_lines_frame; }
 int sim_hsync_level(void) { return hz_h_level; }
 int sim_vsync_level(void) { return hz_v_level; }
+
+/* strict VGA monitor (independent model) */
+u8 *sim_mon_fb(void) { return vgamon_fb(); }
+int sim_mon_locked(void) { return vgamon_locked(); }
+u32 sim_mon_hfreq(void) { return vgamon_hfreq(); }
+u32 sim_mon_vfreq(void) { return vgamon_vfreq(); }
+u32 sim_mon_vlines(void) { return vgamon_vlines(); }
+u32 sim_mon_hticks(void) { return vgamon_hticks(); }
+int sim_mon_w(void) { return vgamon_width(); }
+int sim_mon_h(void) { return vgamon_height(); }

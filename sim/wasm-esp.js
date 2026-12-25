@@ -60,6 +60,20 @@ P.ps2Send = function (scancodes) {
   for (var i = 0; i < scancodes.length; i++) this.exp.sim_ps2_send(scancodes[i] & 0xFF);
 };
 
+/* Strict VGA monitor model (independent reference). */
+P.monEnable = function (on) { this.exp.sim_mon_set(on ? 1 : 0); };
+P.monInfo = function () {
+  var e = this.exp;
+  return {
+    locked: e.sim_mon_locked(), hfreq: e.sim_mon_hfreq() >>> 0, vfreq: e.sim_mon_vfreq() >>> 0,
+    vlines: e.sim_mon_vlines() >>> 0, hticks: e.sim_mon_hticks() >>> 0,
+    w: e.sim_mon_w(), h: e.sim_mon_h()
+  };
+};
+P.monFb = function () {
+  return new Uint8Array(this.exp.memory.buffer, this.exp.sim_mon_fb(), this.exp.sim_mon_w() * this.exp.sim_mon_h());
+};
+
 /* Timing-strict readout: the firmware's real HSYNC/VSYNC edge timing. */
 P.vgaTiming = function () {
   var e = this.exp, cpu = 80e6;

@@ -151,6 +151,7 @@
       <div class="toolbar">
         <button class="pri" id="btnReset">⟳ 重置 ESP8266</button>
         <button id="btnPower">⏻ 電源 OFF</button>
+        <label class="chk"><input type="checkbox" id="chkMon"> 嚴格 VGA 螢幕（實機模型）</label>
         <label class="chk"><input type="checkbox" id="chkSlow"> PS/2 慢動作（看位元）</label>
         <label class="chk"><input type="checkbox" id="chkCRT" checked> 掃描線</label>
       </div>
@@ -403,7 +404,7 @@ function System(){
   var self=this;
   this.vga = new VGA();
   this.esp = new window.ESP.ESP8266({ w:SW, h:SH, ps2BitCycles:30000 });
-  this.power = true; this.t = 0; this.lastNow = null; this.pressed = {};
+  this.power = true; this.t = 0; this.lastNow = null; this.pressed = {}; this.monitor = false;
   this.fwName = "（無）"; this.fwSrc = null;
   /* PS/2 監看（面板顯示用） */
   this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxByte=0; this.rxParity=0;
@@ -474,7 +475,15 @@ System.prototype.stepCPU=function(){
 System.prototype.render=function(){
   var v=this.vga;
   if(!this.power){ v.clear(0); v.present(); return; }
-  v.buf.set(this.esp.fb);
+  if(this.monitor && this.esp.monInfo){
+    /* strict VGA monitor: 640x480 signal-level frame, shown downscaled */
+    var mf=this.esp.monFb(), mw=this.esp.monInfo().w;
+    var locked=this.esp.monInfo().locked;
+    for(var y=0;y<SH;y++) for(var x=0;x<SW;x++) v.buf[y*SW+x]= mf[(y*2)*mw+(x*2)];
+    if(!locked) v.clear(0);                 /* no lock -> no signal (blank) */
+  } else {
+    v.buf.set(this.esp.fb);
+  }
   v.present();
 };
 System.prototype.frame=function(now){
@@ -503,16 +512,26 @@ System.prototype.updatePanel=function(now){
   document.getElementById("lastScan").textContent=this.lastScan;
   document.getElementById("lastKey").textContent=this.lastKeyText;
   document.getElementById("rxCount").textContent=this.received;
-  var vt=this.esp.vgaTiming?this.esp.vgaTiming():null;
-  if(vt){
-    document.getElementById("vgaHs").textContent=vt.hsyncHz?(vt.hsyncHz/1000).toFixed(2)+" kHz":"－";
-    document.getElementById("vgaVs").textContent=vt.vsyncHz?vt.vsyncHz.toFixed(2)+" Hz":"－";
-    document.getElementById("vgaLow").textContent=(vt.hsyncLow/80e6*1e6).toFixed(2)+" us";
-    document.getElementById("vgaLines").textContent=vt.lines;
-    var ok=vt.hsyncHz>31.0e3&&vt.hsyncHz<31.9e3&&vt.vsyncHz>58.5&&vt.vsyncHz<61.5&&vt.lines>480;
-    var ve=document.getElementById("vgaVerdict");
-    ve.textContent=ok?"合法（≈VGA 640x480@60）":"未達 VGA 時序";
-    ve.style.color=ok?"var(--accent2)":"var(--warn)";
+  var ve=document.getElementById("vgaVerdict");
+  if(this.monitor && this.esp.monInfo){
+    var mi=this.esp.monInfo();
+    document.getElementById("vgaHs").textContent=(mi.hfreq/1000).toFixed(2)+" kHz";
+    document.getElementById("vgaVs").textContent=mi.vfreq.toFixed(2)+" Hz";
+    document.getElementById("vgaLow").textContent=(mi.hticks)+" px 週期";
+    document.getElementById("vgaLines").textContent=mi.vlines;
+    ve.textContent=mi.locked?"鎖定（畫面顯示）":"未鎖定 · NO SIGNAL";
+    ve.style.color=mi.locked?"var(--accent2)":"var(--err)";
+  } else {
+    var vt=this.esp.vgaTiming?this.esp.vgaTiming():null;
+    if(vt){
+      document.getElementById("vgaHs").textContent=vt.hsyncHz?(vt.hsyncHz/1000).toFixed(2)+" kHz":"－";
+      document.getElementById("vgaVs").textContent=vt.vsyncHz?vt.vsyncHz.toFixed(2)+" Hz":"－";
+      document.getElementById("vgaLow").textContent=(vt.hsyncLow/80e6*1e6).toFixed(2)+" us";
+      document.getElementById("vgaLines").textContent=vt.lines;
+      var ok=vt.hsyncHz>31.0e3&&vt.hsyncHz<31.9e3&&vt.vsyncHz>58.5&&vt.vsyncHz<61.5&&vt.lines>480;
+      ve.textContent=ok?"合法（≈VGA 640x480@60）":"未達 VGA 時序";
+      ve.style.color=ok?"var(--accent2)":"var(--warn)";
+    }
   }
 };
 
@@ -575,6 +594,7 @@ System.prototype.bindEvents=function(){
   document.getElementById("btnReset").addEventListener("click",function(){ self.reset(); });
   document.getElementById("btnPower").addEventListener("click",function(){ self.powerToggle(); });
   document.getElementById("chkSlow").addEventListener("change",function(e){ self.esp.ps2.bitCycles = e.target.checked?240000:30000; });
+  document.getElementById("chkMon").addEventListener("change",function(e){ self.monitor=e.target.checked; self.esp.monEnable(e.target.checked); });
   document.getElementById("chkCRT").addEventListener("change",function(e){ document.querySelector(".scanlines").style.display=e.target.checked?"block":"none"; });
   document.getElementById("btnMonitor").addEventListener("click",function(){ self.loadDefaultFirmware(); });
   document.getElementById("btnFwReset").addEventListener("click",function(){ if(self.fwSrc) self.loadFirmwareBytes(self.fwSrc,self.fwName); });
