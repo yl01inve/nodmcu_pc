@@ -17,5 +17,10 @@ build bios bios.c font.c vga.c
 build bars bars.c vga.c
 build ddfighter ddfighter.c
 build ddfighter_fs ddfighter_fs.c
+# dogshow needs dog_data.h (30 dog pictures, 864 KB, 3bpp). It is kept gzipped in
+# the repo; regenerate it from firmware/dogs/*.png with:
+#   python3 convert_dogs.py ../dogs dog_data.h
+[ -f dog_data.h ] || gunzip -kf dog_data.h.gz
+build dogshow dogshow.c
 build vga256 vga256.c vga.c
-echo "built bios.img + bars.img + ddfighter.img + ddfighter_fs.img + vga256.img (in repo firmware/)"
+echo "built bios.img + bars.img + ddfighter.img + ddfighter_fs.img + dogshow.img + vga256.img (in repo firmware/)"
