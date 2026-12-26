@@ -22,7 +22,9 @@ OPS = {
 }
 SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdents":7,"getpid":8,
        "stat":9,"chdir":10,"getppid":11,"getcwd":12,"fstat":13,"access":14,"errno":15,
-       "kill":16,"signal":17,"sigreturn":18,"getpgrp":19,"setpgid":20}
+       "kill":16,"signal":17,"sigreturn":18,"getpgrp":19,"setpgid":20,
+       "fork":21,"exec":22,"wait":23,"pipe":24,"dup":25,"dup2":26,"lseek":27,
+       "unlink":28,"mkdir":29,"rmdir":30,"link":31,"chmod":32}
 
 RD=64; ARG=192; Lc,L1,L2,L3,L4 = 16,17,18,19,20   # locals
 
@@ -166,6 +168,18 @@ def runvm(img, argv, files, ents, stdin=b"", statdb=None):
             elif s==18: pass                                             # sigreturn
             elif s==19: st.append(1)                                     # getpgrp
             elif s==20: st.pop(); st.pop(); st.append(0)                 # setpgid
+            elif s==21: st.append(1)                                     # fork (no multi-proc model here)
+            elif s==22: st.pop(); st.append(-1); err=8                   # exec (unsupported here)
+            elif s==23: st.pop(); st.pop(); st.append(-1); err=10        # wait (no children here)
+            elif s==24: st.pop(); st.append(-1); err=24                  # pipe (EMFILE)
+            elif s==25: st.pop(); st.append(-1); err=9                   # dup (EBADF)
+            elif s==26: st.pop(); st.pop(); st.append(-1); err=9         # dup2
+            elif s==27: st.pop(); st.pop(); st.pop(); st.append(-1); err=29  # lseek (ESPIPE)
+            elif s==28: st.pop(); st.append(0)                           # unlink
+            elif s==29: st.pop(); st.append(0)                           # mkdir
+            elif s==30: st.pop(); st.append(0)                           # rmdir
+            elif s==31: st.pop(); st.pop(); st.append(0)                 # link
+            elif s==32: st.pop(); st.pop(); st.append(0)                 # chmod
             else: raise SystemExit("bad sys")
         elif op==0x10: st.append(data[code[pc]]); pc+=1
         elif op==0x11: v=st.pop(); data[code[pc]]=v&0xFF; pc+=1

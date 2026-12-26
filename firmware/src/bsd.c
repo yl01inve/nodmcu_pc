@@ -369,6 +369,13 @@ struct Proc {
     unsigned short sigpend;
     short codelen;
     short errno;
+    int vstk[48];            /* VM value stack (persists across block/fork) */
+    short vmpc;              /* VM program counter */
+    unsigned char vmsp;      /* VM value stack pointer */
+    signed char vmino;       /* program inode, -1 = native process */
+    unsigned char vargc;
+    unsigned char pad3;
+    char **vargv;            /* shell argv or 0 (use Proc.name as argv[0]) */
     void *sp;
     unsigned stacktop;
     unsigned char vmdata[256];
@@ -470,6 +477,7 @@ static int c_fork(void*ret, unsigned caller_sp, int r12,int r13,int r14,int r15)
     c->used=1; c->state=ST_READY; c->blk=BK_NONE; c->pid=(short)++nextpid; c->pgid=p->pgid; c->cwd=p->cwd; c->waitpid=-1; c->exitcode=0; c->signaled=0; c->errno=0;
     c->ppid=p->pid; c->uid=p->uid; c->euid=p->euid; c->gid=p->gid; c->egid=p->egid; c->umask=p->umask;
     c->insig=0; c->sigsp=0; c->sigpc=0; c->sigpend=0; c->codelen=p->codelen;
+    c->vmino=-1; c->vmpc=0; c->vmsp=0; c->vargc=0; c->vargv=0;
     for(i=0;i<NSIG;i++) c->sigh[i]=p->sigh[i];
     scopy(c->name,p->name,10);
     for(i=0;i<NOFILE;i++) c->fd[i]=(p->fd[i]>=0)?(short)of_dup_ref(p->fd[i]):-1;
@@ -506,6 +514,7 @@ static void k_exec(const char*path,char**argv){
     if(image_ok(itab[ino].data,itab[ino].size)<0){ curproc->errno=ENOEXEC; cons_str("exec: "); cons_str(path); cons_str(": exec format error\r\n"); k_exit(126); }
     { int s; for(s=0;s<NSIG;s++) if(curproc->sigh[s]>SIG_IGN) curproc->sigh[s]=SIG_DFL; } /* caught -> DFL, IGN kept */
     curproc->sigpend=0; curproc->insig=0;
+    curproc->vmino=(signed char)ino;
     run_vm(itab[ino].data, itab[ino].size, argv);
     k_exit(1);
 }
@@ -826,16 +835,56 @@ static void vm_putstat(unsigned char*data,int dst,const struct kstat*k){
     v[0]=k->mode; v[1]=(unsigned short)k->size; v[2]=(unsigned short)k->dev; v[3]=k->uid; v[4]=k->gid; v[5]=k->nlink;
     for(n=0;n<6;n++){ data[(dst+2*n)&255]=(unsigned char)(v[n]&255); data[(dst+2*n+1)&255]=(unsigned char)((v[n]>>8)&255); }
 }
+static void vm_loop(const unsigned char*code);
+static void vm_entry(void){
+    int v=curproc->vmino;
+    if(v<0) vm_exit(1);
+    vm_loop(itab[v].data+6);
+}
+static int k_fork_vm(int pc,int sp){
+    int ci, i; struct Proc*c, *p=curproc; unsigned top; unsigned *fr;
+    if(sp<0 || sp>=47) return fail(EAGAIN);
+    ci=proc_alloc();
+    if(ci<0) return fail(EAGAIN);
+    c=&pt[ci];
+    c->used=1; c->state=ST_READY; c->blk=BK_NONE; c->pid=(short)++nextpid; c->pgid=p->pgid; c->cwd=p->cwd;
+    c->waitpid=-1; c->exitcode=0; c->signaled=0; c->errno=0;
+    c->ppid=p->pid; c->uid=p->uid; c->euid=p->euid; c->gid=p->gid; c->egid=p->egid; c->umask=p->umask;
+    c->insig=p->insig; c->sigsp=p->sigsp; c->sigpc=p->sigpc; c->sigpend=0;
+    c->codelen=p->codelen; c->vmino=p->vmino; c->vmpc=(short)pc; c->vargc=p->vargc; c->vargv=p->vargv;
+    for(i=0;i<NSIG;i++) c->sigh[i]=p->sigh[i];
+    scopy(c->name,p->name,10);
+    for(i=0;i<NOFILE;i++) c->fd[i]=(p->fd[i]>=0)?(short)of_dup_ref(p->fd[i]):-1;
+    for(i=0;i<256;i++) c->vmdata[i]=p->vmdata[i];
+    for(i=0;i<48;i++) c->vstk[i]=p->vstk[i];
+    c->vstk[sp]=0;                     /* child returns 0 from fork */
+    c->vmsp=(unsigned char)(sp+1);
+    c->stacktop=((unsigned)c->stack+PSTACK)&~15u;
+    top=c->stacktop-64; fr=(unsigned*)top;
+    for(i=0;i<16;i++) fr[i]=0;
+    fr[0]=(unsigned)vm_entry;          /* fresh native frame resumes VM state */
+    c->sp=(void*)fr;
+    return c->pid;
+}
 static void run_vm(const unsigned char*img,int imglen,char**argv){
     int clen=img[2]|(img[3]<<8); int dlen=img[4]|(img[5]<<8);
-    const unsigned char*code=img+6;
     unsigned char *data=curproc->vmdata;
-    int stk[48]; int sp=0; int pc=0; int i,argc=0;
+    int i, argc=0;
     (void)imglen;
     curproc->codelen=(short)clen;
+    curproc->vmpc=0; curproc->vmsp=0;
     for(i=0;i<256;i++) data[i]=0;
     for(i=0;i<dlen && i<256;i++) data[i]=img[6+clen+i];
-    while(argv[argc]) argc++;
+    while(argv && argv[argc] && argc<255) argc++;
+    curproc->vargv=argv; curproc->vargc=(unsigned char)argc;
+    vm_loop(img+6);
+}
+static void vm_loop(const unsigned char*code){
+    int clen=curproc->codelen;
+    unsigned char *data=curproc->vmdata;
+    int *stk=curproc->vstk;
+    int sp=curproc->vmsp; int pc=curproc->vmpc;
+    int i;
     for(;;){
         int op;
         if(pc<0||pc>=clen) vm_exit(1);
@@ -863,8 +912,10 @@ static void run_vm(const unsigned char*img,int imglen,char**argv){
             else if(s==2){ int ln=stk[--sp],ad=stk[--sp],fd=stk[--sp]; stk[sp++]=k_read(fd,(char*)data+(ad&255),ln); }
             else if(s==3){ int fl=stk[--sp],ad=stk[--sp]; stk[sp++]=k_open((char*)data+(ad&255),fl); }
             else if(s==4){ int fd=stk[--sp]; stk[sp++]=k_close(fd); }
-            else if(s==5) stk[sp++]=argc;
-            else if(s==6){ int dst=stk[--sp],ii=stk[--sp]; const char*sv=(ii>=0&&ii<argc)?argv[ii]:""; int L=slen(sv); if(L>64) L=64; for(i=0;i<L;i++) data[(dst+i)&255]=sv[i]; stk[sp++]=L; }
+            else if(s==5) stk[sp++]=curproc->vargc;
+            else if(s==6){ int dst=stk[--sp],ii=stk[--sp]; const char*sv="";
+                if(ii>=0 && ii<curproc->vargc){ if(curproc->vargv) sv=curproc->vargv[ii]; else if(ii==0) sv=curproc->name; }
+                int L=slen(sv); if(L>64) L=64; for(i=0;i<L;i++) data[(dst+i)&255]=sv[i]; stk[sp++]=L; }
             else if(s==7){ int dst=stk[--sp],ii=stk[--sp]; int n=dir_nents(curproc->cwd); int seen=0,f=0; int name=-1;
                 for(f=0;f<n && name<0;f++){ char*p=dir_nth(curproc->cwd,f); if(!p[0]||streq(p,".")||streq(p,"..")) continue; if(seen==ii) name=f; seen++; }
                 if(name>=0){ char*p=dir_nth(curproc->cwd,name); int L=0; while(p[L]&&L<MAXNAME){ data[(dst+L)&255]=(unsigned char)p[L]; L++; } stk[sp++]=L; } else stk[sp++]=0; }
@@ -880,9 +931,42 @@ static void run_vm(const unsigned char*img,int imglen,char**argv){
             else if(s==15) stk[sp++]=curproc->errno;
             else if(s==16){ int sig=stk[--sp],pid=stk[--sp]; stk[sp++]=k_kill(pid,sig); }
             else if(s==17){ int h=stk[--sp],sig=stk[--sp]; stk[sp++]=k_signal(sig,h); }
-            else if(s==18){ if(!curproc->insig) vm_exit(1); curproc->insig=0; pc=curproc->sigpc; sp=curproc->sigsp; }
+            else if(s==18){ if(!curproc->insig) vm_exit(1); curproc->insig=0; pc=curproc->sigpc; sp=curproc->sigsp; curproc->vmpc=(short)pc; curproc->vmsp=(unsigned char)sp; }
             else if(s==19) stk[sp++]=k_getpgrp();
             else if(s==20){ int pg=stk[--sp],pid=stk[--sp]; stk[sp++]=k_setpgid(pid,pg); }
+            else if(s==21){ int r=k_fork_vm(pc,sp); stk[sp++]=r; }
+            else if(s==22){ int ad=stk[--sp]; char*path=(char*)data+(ad&255); int ino=path_lookup(path,curproc->cwd); int cl2,dlen2,i2; const unsigned char*img2;
+                int ok=1;
+                if(ino<0 || itab[ino].type!=T_FILE){ curproc->errno=ENOENT; ok=0; }
+                else if(!perm_ok(ino,1)){ curproc->errno=EACCES; ok=0; }
+                else if(image_ok(itab[ino].data,itab[ino].size)<0){ curproc->errno=ENOEXEC; ok=0; }
+                if(!ok){ stk[sp++]=-1; }
+                else {
+                    img2=itab[ino].data; cl2=img2[2]|(img2[3]<<8); dlen2=img2[4]|(img2[5]<<8);
+                    { const char*base=path; const char*q=path; while(*q){ if(*q=='/') base=q+1; q++; } scopy(curproc->name,base,10); }
+                    { int ss; for(ss=0;ss<NSIG;ss++) if(curproc->sigh[ss]>SIG_IGN) curproc->sigh[ss]=SIG_DFL; }
+                    curproc->sigpend=0; curproc->insig=0; curproc->sigpc=0; curproc->sigsp=0;
+                    curproc->vmino=(signed char)ino; curproc->codelen=(short)cl2;
+                    curproc->vmpc=0; curproc->vmsp=0; curproc->vargc=1; curproc->vargv=0;
+                    for(i2=0;i2<256;i2++) data[i2]=0;
+                    for(i2=0;i2<dlen2 && i2<256;i2++) data[i2]=img2[6+cl2+i2];
+                    code=img2+6; clen=cl2; pc=0; sp=0;
+                    continue;
+                }
+            }
+            else if(s==23){ int dst=stk[--sp]; int st=0; int r=k_wait(-1,&st);
+                if(r>=0){ data[dst&255]=(unsigned char)(st&255); data[(dst+1)&255]=(unsigned char)((st>>8)&255); }
+                stk[sp++]=r; }
+            else if(s==24){ int dst=stk[--sp]; int pf[2]; int r=k_pipe(pf);
+                if(r<0) stk[sp++]=-1; else { data[dst&255]=(unsigned char)pf[1]; stk[sp++]=pf[0]; } }
+            else if(s==25){ int fd=stk[--sp]; stk[sp++]=k_dup(fd); }
+            else if(s==26){ int nfd=stk[--sp],ofd=stk[--sp]; stk[sp++]=k_dup2(ofd,nfd); }
+            else if(s==27){ int wh=stk[--sp],off=stk[--sp],fd=stk[--sp]; stk[sp++]=k_lseek(fd,off,wh); }
+            else if(s==28){ int ad=stk[--sp]; stk[sp++]=path_unlink((char*)data+(ad&255),curproc->cwd); }
+            else if(s==29){ int ad=stk[--sp]; int ino=path_create((char*)data+(ad&255),T_DIR,curproc->cwd); stk[sp++]=(ino<0)?-1:0; }
+            else if(s==30){ int ad=stk[--sp]; stk[sp++]=k_rmdir((char*)data+(ad&255)); }
+            else if(s==31){ int na=stk[--sp],oa=stk[--sp]; stk[sp++]=path_link((char*)data+(oa&255),(char*)data+(na&255),curproc->cwd); }
+            else if(s==32){ int md=stk[--sp],ad=stk[--sp]; stk[sp++]=k_chmod((char*)data+(ad&255),(unsigned short)md); }
             else vm_exit(1);
         }
         else if(op==0x10) stk[sp++]=data[code[pc++]];
@@ -1128,12 +1212,20 @@ static int run_job(char*l){
         if(outfd<0){ e_out(outfile); e_out(": cannot create\r\n"); return 1; }
         pid=sys_fork();
         if(pid==0){
-            char path[24]; int k=0; const char*src="/bin/"; const char*name=stg[s][0];
+            char path[64]; int k=0,j=0,slash=0; const char*name=stg[s][0];
             k_dup2(infd,0); k_dup2(outfd,1);
             for(f=3;f<NOFILE;f++) if(curproc->fd[f]>=0) k_close(f);
-            while(src[k]){ path[k]=src[k]; k++; }
-            { int j=0; while(name[j]&&k<23){ path[k++]=name[j++]; } } path[k]=0;
-            if(path_lookup(path,curproc->cwd)>=0) k_exec(path, stg[s]);
+            while(name[j]){ if(name[j]=='/') slash=1; j++; }
+            if(slash){
+                for(k=0;name[k]&&k<63;k++) path[k]=name[k];
+                path[k]=0;
+                k_exec(path, stg[s]);
+            } else {
+                const char*src="/bin/";
+                while(src[k]){ path[k]=src[k]; k++; }
+                j=0; while(name[j]&&k<63){ path[k++]=name[j++]; } path[k]=0;
+                if(path_lookup(path,curproc->cwd)>=0) k_exec(path, stg[s]);
+            }
             run_builtin(stg[s]);
             k_exit(0);
         }
@@ -1216,14 +1308,14 @@ int main(void){
     nextpid=0; fgpgrp=0;
     /* pid 1: init — reap orphaned zombies reparented to it */
     pt[1].used=1; pt[1].state=ST_READY; pt[1].blk=BK_NONE; pt[1].pid=(short)++nextpid; pt[1].pgid=pt[1].pid; pt[1].ppid=0; pt[1].cwd=0;
-    pt[1].uid=pt[1].euid=pt[1].gid=pt[1].egid=0; pt[1].umask=022; pt[1].errno=0; pt[1].waitpid=-1; pt[1].exitcode=0; pt[1].signaled=0; pt[1].insig=0; pt[1].sigpend=0; pt[1].codelen=0;
+    pt[1].uid=pt[1].euid=pt[1].gid=pt[1].egid=0; pt[1].umask=022; pt[1].errno=0; pt[1].waitpid=-1; pt[1].exitcode=0; pt[1].signaled=0; pt[1].insig=0; pt[1].sigpend=0; pt[1].codelen=0; pt[1].vmino=-1; pt[1].vargc=0; pt[1].vargv=0;
     { int k; for(k=0;k<NSIG;k++) pt[1].sigh[k]=SIG_DFL; for(k=0;k<NOFILE;k++) pt[1].fd[k]=-1; }
     scopy(pt[1].name,"init",10);
     pt[1].stacktop=((unsigned)pt[1].stack+PSTACK)&~15u;
     { unsigned *fr=(unsigned*)(pt[1].stacktop-64); int k; for(k=0;k<16;k++) fr[k]=0; fr[0]=(unsigned)init_main; pt[1].sp=(void*)fr; }
     /* pid 2: shell (runs on the boot stack) */
     pt[0].used=1; pt[0].state=ST_RUN; pt[0].pid=(short)++nextpid; pt[0].pgid=pt[0].pid; pt[0].blk=BK_NONE; pt[0].cwd=0;
-    pt[0].ppid=0; pt[0].uid=0; pt[0].euid=0; pt[0].gid=0; pt[0].egid=0; pt[0].umask=022; pt[0].errno=0; pt[0].waitpid=-1; pt[0].exitcode=0; pt[0].signaled=0; pt[0].insig=0; pt[0].sigpend=0; pt[0].codelen=0;
+    pt[0].ppid=0; pt[0].uid=0; pt[0].euid=0; pt[0].gid=0; pt[0].egid=0; pt[0].umask=022; pt[0].errno=0; pt[0].waitpid=-1; pt[0].exitcode=0; pt[0].signaled=0; pt[0].insig=0; pt[0].sigpend=0; pt[0].codelen=0; pt[0].vmino=-1; pt[0].vargc=0; pt[0].vargv=0;
     { int k; for(k=0;k<NSIG;k++) pt[0].sigh[k]=SIG_DFL; }
     scopy(pt[0].name,"sh",10);
     for(i=0;i<NOFILE;i++) pt[0].fd[i]=-1;

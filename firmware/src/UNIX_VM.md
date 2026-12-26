@@ -86,6 +86,18 @@ Arguments are pushed in order (last argument on top); results are pushed.
 | 18 | sigreturn | → restores PC/stack saved when a VM handler was entered |
 | 19 | getpgrp | → process group id |
 | 20 | setpgid | `pid pgid` → 0/-1 (0 means current pid) |
+| 21 | fork | → child pid in parent, 0 in child, -1 on error (copies data mem + PC + value stack) |
+| 22 | exec | `pathaddr` → (success never returns; starts new image with argc=1, argv[0]=basename) / -1 |
+| 23 | wait | `dest` → pid or -1; writes 16-bit LE status to `mem[dest]` |
+| 24 | pipe | `dest` → read fd (or -1); writes write fd to `mem[dest]` |
+| 25 | dup | `fd` → new fd or -1 |
+| 26 | dup2 | `old new` → new fd or -1 |
+| 27 | lseek | `fd off whence` → new offset or -1 (ESPIPE on pipes/tty) |
+| 28 | unlink | `addr` → 0/-1 |
+| 29 | mkdir | `addr` → 0/-1 |
+| 30 | rmdir | `addr` → 0/-1 |
+| 31 | link | `oldaddr newaddr` → 0/-1 |
+| 32 | chmod | `addr mode` → 0/-1 |
 
 A handler is a **VM code offset** (`< codelen`); when a caught signal is pending
 the VM delivers it on return to user code by pushing the saved PC/stack, setting
