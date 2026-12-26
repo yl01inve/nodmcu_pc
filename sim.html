@@ -496,10 +496,18 @@ System.prototype.render=function(){
   var v=this.vga;
   if(!this.power){ v.clear(0); v.present(); return; }
   if(this.monitor && this.esp.monInfo){
-    /* strict VGA monitor: 640x480 signal-level frame, shown downscaled */
+    /* strict VGA monitor: 640x480 signal-level frame, box-filtered 2:1 into the
+       320x240 preview (per-channel majority vote, so 1-bit dithered output reads
+       smoothly instead of aliasing when point-sampled) */
     var mf=this.esp.monFb(), mw=this.esp.monInfo().w;
     var locked=this.esp.monInfo().locked;
-    for(var y=0;y<SH;y++) for(var x=0;x<SW;x++) v.buf[y*SW+x]= mf[(y*2)*mw+(x*2)];
+    for(var y=0;y<SH;y++) for(var x=0;x<SW;x++){
+      var i0=(y*2)*mw+(x*2), i1=i0+1, i2=i0+mw, i3=i2+1;
+      var a=mf[i0], b=mf[i1], c=mf[i2], d=mf[i3];
+      v.buf[y*SW+x]= ((((a&1)+(b&1)+(c&1)+(d&1))>=2)?1:0)
+                   | (((((a>>1)&1)+((b>>1)&1)+((c>>1)&1)+((d>>1)&1))>=2)?2:0)
+                   | (((((a>>2)&1)+((b>>2)&1)+((c>>2)&1)+((d>>2)&1))>=2)?4:0);
+    }
     if(!locked) v.clear(0);                 /* no lock -> no signal (blank) */
   } else {
     v.buf.set(this.esp.fb);
