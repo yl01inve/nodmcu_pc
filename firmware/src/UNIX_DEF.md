@@ -211,7 +211,7 @@ Absence of any of the following does **not** disqualify conformance:
 | §3.5 signals | `signal()/kill()`; tty `^C` → SIGINT |
 | §3.6 shell | native shell; fork+exec+wait; `>`/`<`/`|` via `dup2` |
 | §3.8 stat/fstat | `struct kstat`; `fill_stat`; `stat(1)` builtin; VM `SYS stat/fstat` |
-| §3.8 chmod/chown/umask | `mode`/`uid`/`gid` in `Inode`; `perm_ok` enforced (root bypass); `S_IF*` |
+| §3.8 chmod/chown/umask | `mode`/`uid`/`gid` in `Inode`; `perm_ok` enforced on open/read/write/exec, directory search, create/unlink/rename/link (root bypass); `S_IF*`; `seteuid`/`su`/`setuid` can drop privileges |
 | §3.8 link | `path_link` adds a second dir entry; `nlink` in `Inode`; `unlink` frees at 0 |
 | §3.8 mknod | `k_mknod` creates a `T_DEV` inode (e.g. `/dev/null`) |
 | §3.8 chdir/getcwd | `k_chdir`/`k_getcwd`; `cd` calls `chdir`, `pwd` is `/bin/pwd` via `getcwd` |

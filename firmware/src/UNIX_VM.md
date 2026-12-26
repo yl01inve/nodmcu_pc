@@ -98,6 +98,9 @@ Arguments are pushed in order (last argument on top); results are pushed.
 | 30 | rmdir | `addr` → 0/-1 |
 | 31 | link | `oldaddr newaddr` → 0/-1 |
 | 32 | chmod | `addr mode` → 0/-1 |
+| 33 | seteuid | `uid` → 0/-1 (EPERM unless root or uid is real/effective) |
+| 34 | geteuid | → effective uid |
+| 35 | getuid | → real uid |
 
 A handler is a **VM code offset** (`< codelen`); when a caught signal is pending
 the VM delivers it on return to user code by pushing the saved PC/stack, setting

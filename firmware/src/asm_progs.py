@@ -24,7 +24,8 @@ SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdent
        "stat":9,"chdir":10,"getppid":11,"getcwd":12,"fstat":13,"access":14,"errno":15,
        "kill":16,"signal":17,"sigreturn":18,"getpgrp":19,"setpgid":20,
        "fork":21,"exec":22,"wait":23,"pipe":24,"dup":25,"dup2":26,"lseek":27,
-       "unlink":28,"mkdir":29,"rmdir":30,"link":31,"chmod":32}
+       "unlink":28,"mkdir":29,"rmdir":30,"link":31,"chmod":32,
+       "seteuid":33,"geteuid":34,"getuid":35}
 
 RD=64; ARG=192; Lc,L1,L2,L3,L4 = 16,17,18,19,20   # locals
 
@@ -180,6 +181,9 @@ def runvm(img, argv, files, ents, stdin=b"", statdb=None):
             elif s==30: st.pop(); st.append(0)                           # rmdir
             elif s==31: st.pop(); st.pop(); st.append(0)                 # link
             elif s==32: st.pop(); st.pop(); st.append(0)                 # chmod
+            elif s==33: st.pop(); st.append(-1); err=1                   # seteuid (EPERM here)
+            elif s==34: st.append(0)                                     # geteuid (uid 0)
+            elif s==35: st.append(0)                                     # getuid (uid 0)
             else: raise SystemExit("bad sys")
         elif op==0x10: st.append(data[code[pc]]); pc+=1
         elif op==0x11: v=st.pop(); data[code[pc]]=v&0xFF; pc+=1
@@ -225,6 +229,10 @@ if __name__=="__main__":
     gp=A(); gp.sys("getpgrp"); gp.e("STL",RD+1)
     gp.e("PUSHB",1); gp.e("PUSHB",RD+1); gp.e("PUSHB",1); gp.sys("write"); gp.e("DROP"); gp.e("HALT")
     assert runvm(gp.asm({}),["t"],{},[],statdb={})==b"\x01"
+    # geteuid(34)/getuid(35): 0 in the single-user reference VM
+    gu=A(); gu.sys("geteuid"); gu.sys("getuid"); gu.e("ADD"); gu.e("STL",RD+1)
+    gu.e("PUSHB",1); gu.e("PUSHB",RD+1); gu.e("PUSHB",1); gu.sys("write"); gu.e("DROP"); gu.e("HALT")
+    assert runvm(gu.asm({}),["t"],{},[],statdb={})==b"\x00"
     print("self-test OK")
     open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"vmprogs.h"),"w").write(emit(imgs))
     print("wrote vmprogs.h")

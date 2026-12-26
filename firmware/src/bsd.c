@@ -145,6 +145,7 @@ static char* fchar(char*s,int c){ while(*s && *s!=c) s++; return (*s==c)?s:(char
 static int contains(const char*l,const char*p){ if(!*p) return 1; for(; *l; l++){ const char*a=l,*b=p; while(*a&&*b&&*a==*b){a++;b++;} if(!*b) return 1; } return 0; }
 static void scopy(char*d,const char*s,int cap){ int i=0; while(s[i]&&i<cap-1){ d[i]=s[i]; i++; } d[i]=0; }
 
+static int perm_ok(int ino, int want);
 /* ===================================================================== */
 /*  FILE SYSTEM: inodes, hierarchical directories, devices               */
 /* ===================================================================== */
@@ -210,6 +211,7 @@ static int path_lookup(const char*path,int rel){
         if(k==0) continue;
         if(cur<0) return fail(ENOENT);
         if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        if(!perm_ok(cur,1)) return fail(EACCES);
         cur = dir_lookup(cur, comp);
         if(cur<0) return fail(ENOENT);
     }
@@ -227,6 +229,7 @@ static int path_create(const char*path,int type,int rel){
         if(*p==0){ for(k=0;k<MAXNAME-1&&comp[k];k++) last[k]=comp[k]; last[k]=0; break; }
         if(cur<0) return fail(ENOENT);
         if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        if(!perm_ok(cur,1)) return fail(EACCES);
         { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
     if(last[0]==0) return fail(EINVAL);
@@ -234,6 +237,7 @@ static int path_create(const char*path,int type,int rel){
     if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
     q=last; (void)q;
     { int e=dir_lookup(cur,last); if(e>=0) return e; }
+    if(!perm_ok(cur,3)) return fail(EACCES);
     { int ni=ino_alloc(type); if(ni<0) return fail(ENOSPC); if(type==T_DIR) dir_init(ni,cur); if(dir_add(cur,last,ni)<0){ itab[ni].type=T_FREE; return fail(ENOSPC); } return ni; }
 }
 static int path_unlink(const char*path,int rel){
@@ -247,9 +251,10 @@ static int path_unlink(const char*path,int rel){
         if(*p==0){ int k=0; while(comp[k]&&k<MAXNAME-1){ last[k]=comp[k]; k++; } last[k]=0; break; }
         if(cur<0) return fail(ENOENT);
         if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        if(!perm_ok(cur,1)) return fail(EACCES);
         { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
-    { int e=dir_lookup(cur,last); if(e<0) return fail(ENOENT); if(e<=0) return fail(EPERM); if(itab[e].type==T_DIR) return fail(EISDIR); dir_remove(cur,last); if(itab[e].nlink>0) itab[e].nlink--; if(itab[e].nlink<=0) itab[e].type=T_FREE; return 0; }
+    { int e=dir_lookup(cur,last); if(e<0) return fail(ENOENT); if(e<=0) return fail(EPERM); if(itab[e].type==T_DIR) return fail(EISDIR); if(!perm_ok(cur,3)) return fail(EACCES); dir_remove(cur,last); if(itab[e].nlink>0) itab[e].nlink--; if(itab[e].nlink<=0) itab[e].type=T_FREE; return 0; }
 }
 /* resolve the parent directory and final component of a path */
 static int path_lastdir(const char*path,int rel,int*dout,char*last){
@@ -263,6 +268,7 @@ static int path_lastdir(const char*path,int rel,int*dout,char*last){
         if(*p==0){ for(k=0;k<MAXNAME-1&&comp[k];k++) last[k]=comp[k]; last[k]=0; break; }
         if(cur<0) return fail(ENOENT);
         if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        if(!perm_ok(cur,1)) return fail(EACCES);
         { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
     if(last[0]==0) return fail(EINVAL);
@@ -276,6 +282,7 @@ static int path_link(const char*oldp,const char*newp,int rel){
     if(oi<0) return -1;
     if(itab[oi].type==T_DIR) return fail(EPERM);
     if(path_lastdir(newp,rel,&d,last)<0) return -1;
+    if(!perm_ok(d,3)) return fail(EACCES);
     e=dir_lookup(d,last); if(e>=0) return fail(EEXIST);
     if(dir_add(d,last,oi)<0) return fail(ENOSPC);
     itab[oi].nlink++;
@@ -289,6 +296,7 @@ static int path_rmdir(const char*path,int rel){
     if(itab[ino].type!=T_DIR) return fail(ENOTDIR);
     { int n=dir_nents(ino); for(i=0;i<n;i++){ char*q=dir_nth(ino,i); if(q[0]&&!streq(q,".")&&!streq(q,"..")) return fail(ENOTEMPTY); } }
     if(path_lastdir(path,rel,&d,last)<0) return -1;
+    if(!perm_ok(d,3)) return fail(EACCES);
     e=dir_lookup(d,last); if(e<0) return fail(ENOENT);
     dir_remove(d,last); if(itab[ino].nlink>0) itab[ino].nlink--; if(itab[ino].nlink<=0) itab[ino].type=T_FREE;
     return 0;
@@ -672,6 +680,48 @@ static int k_chown(const char*path,int uid,int gid){
     if(gid>=0) itab[ino].gid=(unsigned short)gid;
     return 0;
 }
+static int k_seteuid(int uid){
+    if(uid<0) return fail(EINVAL);
+    if(curproc->euid==0 || uid==curproc->uid || uid==curproc->euid){ curproc->euid=(unsigned short)uid; return 0; }
+    return fail(EPERM);
+}
+static int k_setuid(int uid){
+    if(uid<0) return fail(EINVAL);
+    if(curproc->euid==0){ curproc->uid=curproc->euid=(unsigned short)uid; return 0; }
+    if(uid==curproc->uid || uid==curproc->euid){ curproc->euid=(unsigned short)uid; return 0; }
+    return fail(EPERM);
+}
+static int k_rename(const char*oldp,const char*newp){
+    int oi=path_lookup(oldp,curproc->cwd), od, nd, e; char ol[MAXNAME], nl[MAXNAME];
+    if(oi<0) return -1;
+    if(oi<=0) return fail(EPERM);
+    if(path_lastdir(oldp,curproc->cwd,&od,ol)<0) return -1;
+    if(path_lastdir(newp,curproc->cwd,&nd,nl)<0) return -1;
+    if(!perm_ok(od,3) || !perm_ok(nd,3)) return fail(EACCES);
+    if(itab[oi].type==T_DIR){
+        int x=nd;
+        while(x>0){ if(x==oi) return fail(EINVAL); x=dir_lookup(x,".."); }
+    }
+    e=dir_lookup(nd,nl);
+    if(e==oi) return 0;
+    if(e>=0){
+        if(itab[e].type==T_DIR){
+            int n=dir_nents(e),i;
+            if(itab[oi].type!=T_DIR) return fail(EISDIR);
+            for(i=0;i<n;i++){ char*q=dir_nth(e,i); if(q[0]&&!streq(q,".")&&!streq(q,"..")) return fail(ENOTEMPTY); }
+        } else if(itab[oi].type==T_DIR) return fail(ENOTDIR);
+        dir_remove(nd,nl);
+        if(itab[e].nlink>0) itab[e].nlink--;
+        if(itab[e].nlink<=0) itab[e].type=T_FREE;
+    }
+    dir_remove(od,ol);
+    if(dir_add(nd,nl,oi)<0){ dir_add(od,ol,oi); return fail(ENOSPC); }
+    if(itab[oi].type==T_DIR){
+        int n=dir_nents(oi),i;
+        for(i=0;i<n;i++){ char*q=dir_nth(oi,i); if(streq(q,"..")){ *(short*)(q+MAXNAME)=(short)nd; break; } }
+    }
+    return 0;
+}
 static int k_chdir(const char*path){
     int ino=path_lookup(path,curproc->cwd);
     if(ino<0) return -1;
@@ -967,6 +1017,9 @@ static void vm_loop(const unsigned char*code){
             else if(s==30){ int ad=stk[--sp]; stk[sp++]=k_rmdir((char*)data+(ad&255)); }
             else if(s==31){ int na=stk[--sp],oa=stk[--sp]; stk[sp++]=path_link((char*)data+(oa&255),(char*)data+(na&255),curproc->cwd); }
             else if(s==32){ int md=stk[--sp],ad=stk[--sp]; stk[sp++]=k_chmod((char*)data+(ad&255),(unsigned short)md); }
+            else if(s==33){ int u=stk[--sp]; stk[sp++]=(k_seteuid(u)<0)?-1:0; }
+            else if(s==34){ stk[sp++]=curproc->euid; }
+            else if(s==35){ stk[sp++]=curproc->uid; }
             else vm_exit(1);
         }
         else if(op==0x10) stk[sp++]=data[code[pc++]];
@@ -998,16 +1051,20 @@ static void cmd_echo(void){ int k; for(k=1;k<tokc;k++){ if(k>1) wc_out(' '); w_o
 static void cmd_rm(void){ if(tokc<2){ e_out("rm: missing operand\r\n"); return; } if(path_unlink(tok[1],curproc->cwd)<0){ e_out("rm: "); e_out(tok[1]); e_out(": cannot remove\r\n"); } }
 static void cmd_mkdir(void){ if(tokc<2){ e_out("usage: mkdir dir\r\n"); return; } if(path_create(tok[1],T_DIR,curproc->cwd)<0){ e_out("mkdir: failed\r\n"); } }
 static void cmd_cp(void){
+    int in,out,r; char b[64]; int si,di;
     if(tokc<3){ e_out("usage: cp src dst\r\n"); return; }
-    { int s=path_lookup(tok[1],curproc->cwd); if(s<0||itab[s].type!=T_FILE){ e_out("cp: cannot open "); e_out(tok[1]); e_out("\r\n"); return; }
-      { int d=path_create(tok[2],T_FILE,curproc->cwd); if(d<0){ e_out("cp: cannot create "); e_out(tok[2]); e_out("\r\n"); return; }
-        { int j; itab[d].size=itab[s].size; for(j=0;j<itab[s].size && j<IDATA;j++) itab[d].data[j]=itab[s].data[j]; } } }
+    si=path_lookup(tok[1],curproc->cwd); di=path_lookup(tok[2],curproc->cwd);
+    if(si>=0 && si==di){ e_out("cp: same file\r\n"); return; }
+    in=k_open(tok[1],O_RDONLY);
+    if(in<0){ e_out("cp: cannot open "); e_out(tok[1]); e_out("\r\n"); return; }
+    out=k_open(tok[2],O_WRONLY|O_CREAT|O_TRUNC);
+    if(out<0){ k_close(in); e_out("cp: cannot create "); e_out(tok[2]); e_out("\r\n"); return; }
+    while((r=k_read(in,b,64))>0){ if(k_write(out,b,r)!=r) break; }
+    k_close(in); k_close(out);
 }
 static void cmd_mv(void){
     if(tokc<3){ e_out("usage: mv src dst\r\n"); return; }
-    { int s=path_lookup(tok[1],curproc->cwd); if(s<0){ e_out("mv: cannot open\r\n"); return; }
-      { int d=path_create(tok[2],itab[s].type,curproc->cwd); if(d<0){ e_out("mv: cannot create\r\n"); return; }
-        { int j; itab[d].size=itab[s].size; itab[d].dev=itab[s].dev; for(j=0;j<IDATA;j++) itab[d].data[j]=itab[s].data[j]; path_unlink(tok[1],curproc->cwd); } } }
+    if(k_rename(tok[1],tok[2])<0) e_out("mv: failed\r\n");
 }
 static void cmd_wc(void){ unsigned lines=0,words=0,bytes=0; int c,inw=0,fd=0,own=0; if(tokc>1){ fd=open_in(tok[1]); if(fd<0) return; own=1; } while((c=r_getc(fd))>=0){ bytes++; if(c=='\n') lines++; if(c==' '||c=='\n'||c=='\t'||c=='\r') inw=0; else if(!inw){ inw=1; words++; } } if(own) k_close(fd); w_uint(lines); wc_out(' '); w_uint(words); wc_out(' '); w_uint(bytes); wc_out('\r'); wc_out('\n'); }
 static void cmd_grep(void){ char line[128]; int ln=0,c,fd=0,own=0; if(tokc<2){ e_out("usage: grep pat [file]\r\n"); return; } if(tokc>2){ fd=open_in(tok[2]); if(fd<0) return; own=1; } for(;;){ c=r_getc(fd); if(c==-1||c=='\n'){ line[ln]=0; if(ln>0&&contains(line,tok[1])){ w_out(line); wc_out('\r'); wc_out('\n'); } ln=0; if(c==-1) break; } else if(c!='\r'){ if(ln<127) line[ln++]=(char)c; } } if(own) k_close(fd); }
@@ -1053,6 +1110,20 @@ static void cmd_ln(void){ if(tokc<3){ e_out("usage: ln old new\r\n"); return; } 
 static void cmd_rmdir(void){ if(tokc<2){ e_out("usage: rmdir dir\r\n"); return; } if(k_rmdir(tok[1])<0){ e_out("rmdir: "); e_out(tok[1]); e_out(": failed\r\n"); } }
 static void cmd_mknod(void){ if(tokc<2){ e_out("usage: mknod name [c]\r\n"); return; } if(k_mknod(tok[1],(unsigned short)(S_IFCHR|0666),DEV_NULL)<0) e_out("mknod: failed\r\n"); }
 static void cmd_umask(void){ if(tokc>1){ int v=0; const char*s=tok[1]; while(*s>='0'&&*s<='7'){ v=v*8+(*s-'0'); s++; } k_umask(v); return; } wc_out('0'); w_oct(curproc->umask); wc_out('\r'); wc_out('\n'); }
+static void cmd_seteuid(void){
+    int uid=0; const char*s;
+    if(tokc<2){ e_out("usage: seteuid uid\r\n"); return; }
+    s=tok[1]; if(*s<'0'||*s>'9'){ e_out("seteuid: invalid uid\r\n"); return; }
+    while(*s>='0'&&*s<='9'){ uid=uid*10+(*s-'0'); s++; }
+    if(k_seteuid(uid)<0) e_out("seteuid: operation not permitted\r\n");
+}
+static void cmd_setuid(void){
+    int uid=0; const char*s;
+    if(tokc<2){ e_out("usage: setuid uid\r\n"); return; }
+    s=tok[1]; if(*s<'0'||*s>'9'){ e_out("setuid: invalid uid\r\n"); return; }
+    while(*s>='0'&&*s<='9'){ uid=uid*10+(*s-'0'); s++; }
+    if(k_setuid(uid)<0) e_out("setuid: operation not permitted\r\n");
+}
 static void cmd_id(void){ w_out("uid="); w_uint(curproc->euid); w_out(" gid="); w_uint(curproc->egid); w_out(" ppid="); w_uint((unsigned)curproc->ppid); wc_out('\r'); wc_out('\n'); }
 static void cmd_kill(void){
     int i=1, sig=SIGTERM;
@@ -1087,6 +1158,7 @@ static void cmd_help(void){
     w_out("umask [m] set perm mask            id      uid/gid/ppid\r\n");
     w_out("pwd       print cwd (/bin program)\r\n");
     w_out("kill [-s] p send signal to pid (0=group)\r\n");
+    w_out("seteuid u change effective uid (su u, setuid u)\r\n");
     w_out("shell: a ; b   a | b   a > f   a < f   (paths /dir/file)\r\n");
 }
 static void cmd_man(void){ if(tokc<2){ e_out("usage: man cmd\r\n"); return; } if(streq(tok[1],"fork")) w_out("FORK(2)  duplicate the calling process; child returns 0\r\n"); else if(streq(tok[1],"exec")) w_out("EXEC(2)  replace image with program file /bin/<name>\r\n"); else if(streq(tok[1],"pipe")) w_out("PIPE(2)  create a byte stream; read blocks, EOF when writers close\r\n"); else if(streq(tok[1],"kill")) w_out("KILL(2)  send a signal: kill(pid,sig); pid 0 = own group\r\n"); else if(streq(tok[1],"signal")) w_out("SIGNAL(2) install handler (VM PC or 0=DFL/1=IGN); SIGKILL uncatchable\r\n"); else if(streq(tok[1],"ls")) w_out("LS(1)  list directory entries (a program, exec'd from /bin)\r\n"); else if(streq(tok[1],"cat")) w_out("CAT(1)  copy files/stdin to stdout (a program)\r\n"); else { e_out("No manual entry for "); e_out(tok[1]); e_out("\r\n"); } }
@@ -1094,16 +1166,35 @@ static void cmd_man(void){ if(tokc<2){ e_out("usage: man cmd\r\n"); return; } if
 /* ed */
 #define EDL 36
 #define EDC 72
-static char edl[EDL][EDC]; static int edn,edcur;
+static char edl[EDL][EDC]; static int edn,edcur,edbytes;
 static int ed_rl(char*buf,int cap){ char c; int n=0; for(;;){ int r=k_read(0,&c,1); if(r<=0){ buf[n]=0; return -1; } if(c=='\r'||c=='\n'){ buf[n]=0; return n; } if(n<cap-1) buf[n++]=c; } }
-static void ed_load(int ino){ int i=0,j=0,k; unsigned char c; edn=0; if(ino<0) return; for(k=0;k<itab[ino].size;k++){ c=itab[ino].data[k]; if(c=='\n'){ if(i<EDL){ edl[i][j]=0; i++; } j=0; if(i>=EDL) break; } else if(c!='\r'){ if(j<EDC-1) edl[i][j++]=(char)c; } } if(j>0&&i<EDL){ edl[i][j]=0; i++; } edn=i; edcur=edn?edn:0; }
-static void ed_save(int ino){ int i,j,ln=0; for(i=0;i<edn;i++){ for(j=0;edl[i][j];j++){ if(ln<IDATA) itab[ino].data[ln++]=(unsigned char)edl[i][j]; } if(ln<IDATA) itab[ino].data[ln++]='\n'; } itab[ino].size=(short)ln; }
+static int ed_load(const char*path){
+    int fd=k_open(path,O_RDWR|O_CREAT), i=0,j=0,bytes=0,r; char c;
+    edn=0; edbytes=0;
+    if(fd<0) return -1;
+    while((r=k_read(fd,&c,1))>0){ bytes++;
+        if(c=='\n'){ if(i<EDL){ edl[i][j]=0; i++; } j=0; }
+        else if(c!='\r'){ if(i<EDL && j<EDC-1) edl[i][j++]=c; }
+    }
+    if(j>0&&i<EDL){ edl[i][j]=0; i++; }
+    edn=i; edcur=edn?edn:0; edbytes=bytes;
+    k_close(fd); return 0;
+}
+static int ed_save(const char*path){
+    int fd=k_open(path,O_WRONLY|O_CREAT|O_TRUNC), i,j,bytes=0; char c;
+    if(fd<0) return -1;
+    for(i=0;i<edn;i++){
+        for(j=0;edl[i][j];j++){ c=edl[i][j]; if(k_write(fd,&c,1)!=1){ k_close(fd); return -1; } bytes++; }
+        c='\n'; if(k_write(fd,&c,1)!=1){ k_close(fd); return -1; } bytes++;
+    }
+    k_close(fd); return bytes;
+}
 static void ed_insert(int after){ char buf[EDC]; int at=after?edcur:edcur-1; if(at<0) at=0; if(at>edn) at=edn; for(;;){ if(ed_rl(buf,EDC)<0) break; if(streq(buf,".")) break; if(edn>=EDL){ e_out("?\r\n"); break; } { int k; for(k=edn;k>at;k--){ int j; for(j=0;j<EDC;j++) edl[k][j]=edl[k-1][j]; } } { int j=0; while(buf[j]&&j<EDC-1){ edl[at][j]=buf[j]; j++; } edl[at][j]=0; } edn++; at++; edcur=at; } }
 static void cmd_ed(void){
-    int ino=-1; char buf[EDC];
-    if(tokc>1){ ino=path_lookup(tok[1],curproc->cwd); if(ino<0){ ino=path_create(tok[1],T_FILE,curproc->cwd); if(ino<0){ e_out("ed: cannot open\r\n"); return; } } }
-    ed_load(ino);
-    if(ino>=0){ w_uint((unsigned)itab[ino].size); w_out(" bytes\r\n"); }
+    char buf[EDC]; char path[64]; int has=0;
+    if(tokc>1){ int k=0; while(tok[1][k]&&k<63){ path[k]=tok[1][k]; k++; } path[k]=0; has=1;
+        if(ed_load(path)<0){ e_out("ed: cannot open\r\n"); return; }
+        w_uint((unsigned)edbytes); w_out(" bytes\r\n"); }
     for(;;){
         if(ed_rl(buf,EDC)<0) break;
         if(buf[0]>='0'&&buf[0]<='9'){ int v=0,k=0; while(buf[k]>='0'&&buf[k]<='9'){ v=v*10+(buf[k]-'0'); k++; } edcur=v; if(k<slen(buf)&&buf[k]=='p'){ if(edcur>=1&&edcur<=edn) w_out(edl[edcur-1]); wc_out('\r'); wc_out('\n'); } continue; }
@@ -1112,7 +1203,7 @@ static void cmd_ed(void){
         if(streq(buf,"a")){ ed_insert(1); continue; }
         if(streq(buf,"i")){ ed_insert(0); continue; }
         if(streq(buf,"d")){ int k; if(edn==0||edcur<1){ e_out("?\r\n"); continue; } for(k=edcur-1;k<edn-1;k++){ int j; for(j=0;j<EDC;j++) edl[k][j]=edl[k+1][j]; } edn--; if(edcur>edn) edcur=edn; continue; }
-        if(streq(buf,"w")){ if(ino<0){ e_out("?\r\n"); continue; } ed_save(ino); w_uint((unsigned)itab[ino].size); w_out(" bytes written\r\n"); continue; }
+        if(streq(buf,"w")){ if(!has){ e_out("?\r\n"); continue; } { int n=ed_save(path); if(n<0){ e_out("?\r\n"); continue; } w_uint((unsigned)n); w_out(" bytes written\r\n"); } continue; }
         if(streq(buf,"q")) break;
         if(buf[0]==0) continue;
         e_out("?\r\n");
@@ -1134,6 +1225,8 @@ static void run_builtin(char**av){
     else if(streq(tok[0],"stat")) cmd_stat();
     else if(streq(tok[0],"mknod")) cmd_mknod();
     else if(streq(tok[0],"umask")) cmd_umask();
+    else if(streq(tok[0],"seteuid")||streq(tok[0],"su")) cmd_seteuid();
+    else if(streq(tok[0],"setuid")) cmd_setuid();
     else if(streq(tok[0],"id")) cmd_id();
     else if(streq(tok[0],"kill")) cmd_kill();
     else if(streq(tok[0],"cp")) cmd_cp();
@@ -1196,6 +1289,7 @@ static int run_job(char*l){
     if(ns==0 && !infile && !outfile){
         if(streq(stg[0][0],"cd")){ const char*dir=(sc[0]>1)?stg[0][1]:"/"; if(k_chdir(dir)<0) e_out("cd: no such directory\r\n"); return 0; }
         if(streq(stg[0][0],"umask")){ run_builtin(stg[0]); return 0; }
+        if(streq(stg[0][0],"seteuid")||streq(stg[0][0],"setuid")||streq(stg[0][0],"su")){ run_builtin(stg[0]); return 0; }
         if(streq(stg[0][0],"exit")||streq(stg[0][0],"logout")){ cons_str("logout\r\n"); curproc->cwd=0; return 2; }
     }
 
@@ -1259,6 +1353,7 @@ static int run_line(char*l){
 static void seed(void){
     int d,b,dv,dn,io;
     dir_init(0,0);                 /* root '/' */
+    itab[0].mode=(unsigned short)(S_IFDIR|0755); itab[0].uid=0; itab[0].gid=0; itab[0].nlink=1;
     d=ino_alloc(T_DIR); dir_init(d,0); dir_add(0,"dev",d);
     dv=ino_alloc(T_DEV); itab[dv].dev=DEV_CONSOLE; dir_add(d,"tty",dv);
     dn=ino_alloc(T_DEV); itab[dn].dev=DEV_NULL;    dir_add(d,"null",dn);
