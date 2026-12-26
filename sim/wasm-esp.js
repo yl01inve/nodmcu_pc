@@ -36,6 +36,7 @@ P._sync = function () {
   this.cpu.cycles = e.sim_cycles() >>> 0;
   this.cpu.pc = e.sim_pc() >>> 0;
   this.gpio_out = e.sim_gpio_out() >>> 0;
+  this.gpio_en = (e.sim_gpio_en ? e.sim_gpio_en() : 0) >>> 0;
   this.frames = e.sim_frames() | 0;
   this.ps2.clk = e.sim_ps2_clk() ? 1 : 0;
   this.ps2.data = e.sim_ps2_data() ? 1 : 0;
@@ -96,6 +97,60 @@ P.uartInfo = function () {
     txLine: e.sim_uart_tx_line() ? 1 : 0, rxLine: e.sim_uart_rx_line() ? 1 : 0,
     tx: e.sim_uart_tx_count() >>> 0, rx: e.sim_uart_rx_count() >>> 0
   };
+};
+
+/* ---------------- SD card model API (same shape as esp8266.js) ----------- */
+P._sdStatus = function () {
+  var e = this.exp;
+  var ptr = e.sim_sd_status() >>> 0;
+  var v = new Uint32Array(e.memory.buffer, ptr, 35);
+  return {
+    present: v[0], spi_mode: v[1], idle: v[2], initialized: v[3], crc_on: v[4],
+    blocklen: v[5], size: v[6], blocks: v[7], pwr_clocks: v[8], init_countdown: v[9],
+    read_multi: v[10], write_multi: v[11], write_state: v[12],
+    sel: v[13], cs: v[14], sck: v[15], mosi: v[16], miso: v[17], contention: v[18],
+    cmd_count: v[19], read_blocks: v[20], write_blocks: v[21], erase_count: v[22],
+    crc_errors: v[23], illegal_count: v[24],
+    last_cmd: v[25], last_acmd: v[26], last_arg: v[27], last_r1: v[28],
+    last_block: v[29], last_data_result: v[30], erase_start: v[31], erase_end: v[32],
+    log_seq: v[33], log_count: v[34]
+  };
+};
+P.sdInfo = function () { return this._sdStatus(); };
+P.sdLogs = function (limit) {
+  var e = this.exp;
+  if (limit == null) limit = 16;
+  var ptr = e.sim_sd_logs(limit | 0) >>> 0;
+  var n = e.sim_sd_log_count() >>> 0;
+  var v = new Uint32Array(e.memory.buffer, ptr, n * 5);
+  var out = [];
+  for (var i = 0; i < n; i++)
+    out.push({ cmd: v[i * 5], flags: v[i * 5 + 1], arg: v[i * 5 + 2], r1: v[i * 5 + 3], block: v[i * 5 + 4] });
+  return out;
+};
+P.sdSize = function () { return this.exp.sim_sd_size() >>> 0; };
+P.sdSetPresent = function (on) {
+  this.exp.sim_sd_set_present(on ? 1 : 0);
+  this._sync();
+};
+P.sdFormat = function () { this.exp.sim_sd_format(); this._sync(); };
+P.sdPowerCycle = function () { this.exp.sim_sd_power_cycle(); this._sync(); };
+P.sdLoadImage = function (bytes) {
+  var e = this.exp;
+  var ptr = e.sim_sd_mem() >>> 0, size = e.sim_sd_size() >>> 0;
+  if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes || []);
+  var mem = new Uint8Array(e.memory.buffer, ptr, size);
+  mem.fill(0);
+  var n = Math.min(bytes.length, size);
+  mem.set(bytes.subarray(0, n), 0);
+  e.sim_sd_load_done();
+  this._sync();
+  return true;
+};
+P.sdExportImage = function () {
+  var e = this.exp;
+  var ptr = e.sim_sd_mem() >>> 0, size = e.sim_sd_size() >>> 0;
+  return new Uint8Array(new Uint8Array(e.memory.buffer, ptr, size));
 };
 
 /* Timing-strict readout: the firmware's real HSYNC/VSYNC edge timing. */

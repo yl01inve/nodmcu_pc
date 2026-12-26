@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "vgamon.h"
 #include "uartmon.h"
+#include "sdmon.h"
 typedef uint8_t  u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -85,6 +86,9 @@ static const i32 IMM4[16] = { -1, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 32, 64, 12
 /* forward decls */
 static void gpioSet(u32 cur, int wroteOut);
 static void gpioReg(u32 off, u32 v);
+static void sdSyncBus(void);
+static u32 vgaOutOf(u32 out, u32 en);
+static int busSelOf(u32 out, u32 en);
 static void timerReg(u32 a, u32 v);
 static void uartReg(u32 a, u32 v);
 static void ioWrite(u32 a, u32 v);
@@ -238,6 +242,25 @@ static void vgaSync(u32 prev, u32 cur) {
 }
 
 /* ---------------- GPIO + VGA beam ---------------- */
+static int busSelOf(u32 out, u32 en) {
+  return ((out & en & (1u << 16)) != 0);
+}
+static u32 vgaOutOf(u32 out, u32 en) {
+  u32 rgb = (out & en) & 0xE000u;
+  if (busSelOf(out, en)) rgb = 0;
+  return (out & ~0xE000u) | rgb;
+}
+static void sdSyncBus(void) {
+  int s = busSelOf(gpio_out, gpio_en);
+  u32 host = gpio_out & gpio_en;
+  int cs = s ? (int)((host >> 15) & 1u) : 1;
+  int sck = s ? (int)((host >> 14) & 1u) : 0;
+  int mosi = s ? (int)((host >> 13) & 1u) : 1;
+  int cont = s && ((gpio_en & (1u << 12)) != 0);
+  sdmon_set_pins(s, cs, sck, mosi, cont);
+  int miso = s ? sdmon_do_line() : 0;
+  gpio_in_ext = (gpio_in_ext & ~(1u << 12)) | ((u32)miso << 12);
+}
 static void gpioSet(u32 cur, int wroteOut) {
   u32 prev = gpio_out; gpio_out = cur;
   vgaSync(prev, cur);
@@ -245,10 +268,12 @@ static void gpioSet(u32 cur, int wroteOut) {
   if ((prev & 0x10u) && !(cur & 0x10u)) { beamX = 0; beamY = -1; vsyncActive = 1; gframes++; }
   hsync = (int)((cur >> 5) & 1); vsync = (int)((cur >> 4) & 1);
   if (wroteOut) {
-    int idx = (int)(((cur >> 13) & 1) | (((cur >> 14) & 1) << 1) | (((cur >> 15) & 1) << 2));
+    u32 vo = vgaOutOf(cur, gpio_en);
+    int idx = (int)(((vo >> 13) & 1) | (((vo >> 14) & 1) << 1) | (((vo >> 15) & 1) << 2));
     if (beamY >= 0 && beamY < FB_H && beamX < FB_W) fb[beamY * FB_W + beamX] = (u8)idx;
     beamX++; pixels++;
   }
+  sdSyncBus();
 }
 static void gpioReg(u32 off, u32 v) {
   u32 prev = gpio_out; int wroteOut = 0;
@@ -267,16 +292,20 @@ static void gpioReg(u32 off, u32 v) {
   if ((prev & (1u << 4)) && !(cur & (1u << 4))) { beamX = 0; beamY = -1; vsyncActive = 1; gframes++; }
   hsync = (int)((cur >> 5) & 1); vsync = (int)((cur >> 4) & 1);
   if (wroteOut) {
-    int idx = (int)(((cur >> 13) & 1) | (((cur >> 14) & 1) << 1) | (((cur >> 15) & 1) << 2));
+    u32 vo = vgaOutOf(cur, gpio_en);
+    int idx = (int)(((vo >> 13) & 1) | (((vo >> 14) & 1) << 1) | (((vo >> 15) & 1) << 2));
     if (beamY >= 0 && beamY < FB_H && beamX < FB_W) fb[beamY * FB_W + beamX] = (u8)idx;
     beamX++; pixels++;
   }
+  sdSyncBus();
 }
 
 /* ---------------- PS/2 device ---------------- */
 static void ps2SetInput(void) {
-  int v = (ps2_clk ? 1 : 0) | (ps2_data ? 4 : 0);
-  if ((u32)v != gpio_in_ext) { gpio_in_ext = (u32)v; ps2_edge(ps2_clk, ps2_data); }
+  u32 v = ((ps2_clk ? 1u : 0u) | (ps2_data ? 4u : 0u)) & 0x5u;
+  u32 old = gpio_in_ext & 0x5u;
+  gpio_in_ext = (gpio_in_ext & ~0x5u) | v;
+  if (v != old) ps2_edge(ps2_clk, ps2_data);
 }
 static void ps2Send(u8 sc) { ps2_queue[ps2_qw & 511] = sc; ps2_qw++; }
 static void ps2MakeFrame(u8 sc) {
@@ -561,6 +590,7 @@ void sim_reset(void);
 
 void sim_init(void) {
   resetPc = IRAM_BASE;
+  sdmon_init();
   sim_reset();
 }
 
@@ -579,6 +609,8 @@ void sim_reset(void) {
   epc1 = eps1 = exccause = excvaddr = 0;
   vgamon_reset();
   uartmon_reset();
+  sdmon_power_cycle();
+  sdSyncBus();
   cpuReset();
 }
 
@@ -616,7 +648,7 @@ u32 sim_run(int maxCycles) {
     if (ps2_bitIdx >= 0 || ps2_qw != ps2_qr || ps2_gap > 0) ps2Tick();
     else ps2_tick++;
     uartmon_advance();
-    if (mon_on) vgamon_advance(gpio_out);
+    if (mon_on) vgamon_advance(vgaOutOf(gpio_out, gpio_en));
     timerTick();
   }
   return cycles;
@@ -670,3 +702,17 @@ int sim_uart_rx_line(void) { return uartmon_rx_line(); }
 u32 sim_uart_tx_count(void) { return uartmon_tx_count(); }
 u32 sim_uart_rx_count(void) { return uartmon_rx_count(); }
 int sim_uart_enabled(void) { return uartmon_enabled(); }
+
+/* SD card model interface (4 MiB image + status/logs) */
+static u32 sd_status_words[35];
+u32 *sim_sd_status(void) { sdmon_info(sd_status_words); return sd_status_words; }
+u8 *sim_sd_mem(void) { return sdmon_mem(); }
+u32 sim_sd_size(void) { return sdmon_size(); }
+u32 *sim_sd_logs(int limit) { return sdmon_logs(limit); }
+int sim_sd_log_count(void) { return sdmon_log_count(); }
+void sim_sd_set_present(int on) { sdmon_set_present(on); sdSyncBus(); }
+void sim_sd_format(void) { sdmon_format(); sdSyncBus(); }
+void sim_sd_power_cycle(void) { sdmon_power_cycle(); sdSyncBus(); }
+void sim_sd_load_done(void) { sdmon_load_done(); sdSyncBus(); }
+u32 sim_gpio_en(void) { return gpio_en; }
+u32 sim_gpio_in(void) { return (gpio_out & gpio_en) | (gpio_in_ext & ~gpio_en); }
