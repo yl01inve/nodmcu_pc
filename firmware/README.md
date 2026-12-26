@@ -16,10 +16,12 @@
 | `ddfighter_fs.img` | **DDFIGHTER 1 全螢幕 640×480**（需 160 MHz 超頻；像素/掃描線各倍寬） |
 | `dogshow.img` | **30 張狗圖輪播 640×480**（需 160 MHz 超頻；來源圖見 `dogs/`） |
 | `serial.img` | **序列埠終端機 115200 8N1**：UART0 輸出/回音並鏡射到 VGA 文字主控台 |
+| `bsd.img` | **2.11BSD 序列主控台**：Unix login + Bourne shell，I/O 全走 UART0 |
 | `src/ddfighter.c` | 格鬥遊戲原始碼（C，framebuffer + FRC1 計時器 ISR 掃出） |
 | `src/ddfighter_fs.c` | 全螢幕格鬥遊戲（160 MHz，逐行 ISR 掃出 640×480） |
 | `src/dogshow.c` | 狗圖輪播原始碼（160 MHz；解 8 色 3bpp 圖進 framebuffer） |
 | `src/serial.c` | 序列終端機原始碼（UART0 + 40×15 文字主控台，輪詢收送） |
+| `src/bsd.c` | 2.11BSD 風格序列主控台（login / shell / 命令列編輯，UART I/O） |
 | `src/convert_dogs.py` | `dogs/*.png` → `dog_data.h`（縮放 320×240、8 色量化、3bpp 打包） |
 | `src/dog_data.h.gz` | 30 張圖打包資料（864 KB，gzip；build.sh 會自動解壓） |
 | `src/ddf_data.h` | 遊戲資料（CHR-ROM、名稱表、招式表；由原始資料產生） |
@@ -38,7 +40,7 @@
 需要 `xtensa-lx106-elf-gcc`（Espressif / earlephilhower 工具鏈）。
 
 ```sh
-cd src && ./build.sh        # 產出 bios.img / bars.img / ddfighter.img / ddfighter_fs.img / dogshow.img / serial.img / vga256.img
+cd src && ./build.sh        # 產出 bios.img / bars.img / ddfighter.img / ddfighter_fs.img / dogshow.img / serial.img / bsd.img / vga256.img
 ```
 
 編譯旗標：`-Os -mlongcalls -mtext-section-literals -ffreestanding -nostdlib`。
