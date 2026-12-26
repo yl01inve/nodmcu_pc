@@ -56,6 +56,7 @@ static int fail(int e);
 #define GPIO_W1TS  (*(volatile unsigned*)0x60000304)
 #define GPIO_W1TC  (*(volatile unsigned*)0x60000308)
 #define GPIO_EN    (*(volatile unsigned*)0x6000030C)
+#define GPIO_IN    (*(volatile unsigned*)0x60000318)
 #define PIN_R 13
 #define PIN_G 14
 #define PIN_B 15
@@ -83,8 +84,10 @@ extern char _vectors[];
 static inline unsigned rd_ccount(void){ unsigned c; __asm__ volatile("rsr.ccount %0":"=a"(c)); return c; }
 static inline void wait_cycles(unsigned n){ unsigned t=rd_ccount(); while((unsigned)(rd_ccount()-t)<n); }
 
+static void ps2_isr_poll(void);
 void isr_body(void){
     FRC1_INT = 1;
+    ps2_isr_poll(); ps2_isr_poll();
     int l = vline;
     if(l==490) GPIO_W1TC=(1u<<PIN_VS);
     else if(l==492) GPIO_W1TS=(1u<<PIN_VS);
@@ -445,19 +448,96 @@ static void wake_pipe(int pp){ int i; for(i=0;i<NPROC;i++) if(pt[i].used && pt[i
 
 /* ---- tty (canonical line discipline) ---- */
 #define TTY_OFILE 0
-static char tline[128]; static short tlen, tpos;
+static char tline[128]; static short tlen, tpos; static int tintr;
 static void wake_tty(void){ int i; for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].blk==BK_TTY){ pt[i].blk=BK_NONE; if(pt[i].state==ST_SLEEP) pt[i].state=ST_READY; } }
 static void deliver_signal(short pid,int sig);
 static int deliver_group(short pgid,int sig);
 static void tty_rx(int c){
     if(tpos>=tlen){ tlen=0; tpos=0; }
     if(c=='\r'||c=='\n'){ cons_out('\r'); cons_out('\n'); if(tlen<127) tline[tlen++]='\n'; wake_tty(); }
-    else if(c==0x03){ cons_str("^C\r\n"); if(fgpgrp>0) deliver_group(fgpgrp,SIGINT); }
+    else if(c==0x03){ tlen=0; tpos=0; cons_str("^C\r\n"); if(fgpgrp>0) deliver_group(fgpgrp,SIGINT); else { tintr=1; wake_tty(); } }
     else if(c==8||c==127){ if(tlen>tpos){ tlen--; cons_str("\b \b"); } }
     else if(c==0x15){ while(tlen>tpos){ tlen--; cons_str("\b \b"); } }
     else if(c>=32 && c<127){ if(tlen<126){ tline[tlen++]=(char)c; cons_out(c); } }
 }
-static void tty_poll(void){ int c; while((c=uart_getc())>=0) tty_rx(c); }
+/* ---- PS/2 keyboard (Set-2, scan codes polled from VGA ISR) ---- */
+static const char kmap_lo[0x60]={
+ [0x0E]='`',[0x15]='q',[0x16]='1',[0x1A]='z',[0x1B]='s',[0x1C]='a',[0x1D]='w',[0x1E]='2',
+ [0x21]='c',[0x22]='x',[0x23]='d',[0x24]='e',[0x25]='4',[0x26]='3',[0x29]=' ',[0x2A]='v',
+ [0x2B]='f',[0x2C]='t',[0x2D]='r',[0x2E]='5',[0x31]='n',[0x32]='b',[0x33]='h',[0x34]='g',
+ [0x35]='y',[0x36]='6',[0x3A]='m',[0x3B]='j',[0x3C]='u',[0x3D]='7',[0x3E]='8',[0x41]=',',
+ [0x42]='k',[0x43]='i',[0x44]='o',[0x45]='0',[0x46]='9',[0x49]='.',[0x4A]='/',[0x4B]='l',
+ [0x4C]=';',[0x4D]='p',[0x4E]='-',[0x52]='\'',[0x54]='[',[0x55]='=',[0x5B]=']',[0x5D]='\\'
+};
+static const char kmap_hi[0x60]={
+ [0x0E]='~',[0x15]='Q',[0x16]='!',[0x1A]='Z',[0x1B]='S',[0x1C]='A',[0x1D]='W',[0x1E]='@',
+ [0x21]='C',[0x22]='X',[0x23]='D',[0x24]='E',[0x25]='$',[0x26]='#',[0x29]=' ',[0x2A]='V',
+ [0x2B]='F',[0x2C]='T',[0x2D]='R',[0x2E]='%',[0x31]='N',[0x32]='B',[0x33]='H',[0x34]='G',
+ [0x35]='Y',[0x36]='^',[0x3A]='M',[0x3B]='J',[0x3C]='U',[0x3D]='&',[0x3E]='*',[0x41]='<',
+ [0x42]='K',[0x43]='I',[0x44]='O',[0x45]=')',[0x46]='(',[0x49]='>',[0x4A]='?',[0x4B]='L',
+ [0x4C]=':',[0x4D]='P',[0x4E]='_',[0x52]='"',[0x54]='{',[0x55]='+',[0x5B]='}',[0x5D]='|'
+};
+static volatile unsigned char ps2q[16];
+static volatile unsigned char ps2qh, ps2qt;
+static int ps2_state, ps2_bit, ps2_lastclk;
+static unsigned char ps2_byte;
+static int ps2_shift, ps2_ctrl, ps2_caps, ps2_break, ps2_ext;
+static void ps2_put(unsigned char c){
+    unsigned char nh=(unsigned char)(ps2qh+1);
+    if(nh>=16) nh=0;
+    if(nh==ps2qt) return;
+    ps2q[ps2qh]=c; ps2qh=nh;
+}
+static void ps2_decode_byte(unsigned char sc){
+    int brk, ext;
+    if(sc==0xE0){ ps2_ext=1; return; }
+    if(sc==0xF0){ ps2_break=1; return; }
+    brk=ps2_break; ext=ps2_ext; ps2_break=0; ps2_ext=0;
+    if(!ext && (sc==0x12 || sc==0x59)){ ps2_shift=!brk; return; }
+    if(!ext && sc==0x14){ ps2_ctrl=!brk; return; }
+    if(!ext && sc==0x58){ if(!brk) ps2_caps=!ps2_caps; return; }
+    if(brk || ext) return;
+    if(sc==0x5A){ ps2_put('\r'); return; }
+    if(sc==0x66){ ps2_put(8); return; }
+    if(sc==0x0D){ ps2_put('\t'); return; }
+    if(sc>=0x60) return;
+    { char c=(ps2_shift?kmap_hi[sc]:kmap_lo[sc]);
+      if(!c) return;
+      if(c>='a'&&c<='z'){ if(ps2_caps && !ps2_shift) c=(char)(c-32); }
+      else if(c>='A'&&c<='Z'){ if(ps2_caps && ps2_shift) c=(char)(c+32); }
+      if(ps2_ctrl){
+          if(c>='a'&&c<='z') c=(char)(c-'a'+1);
+          else if(c>='A'&&c<='Z') c=(char)(c-'A'+1);
+      }
+      ps2_put((unsigned char)c);
+    }
+}
+static void ps2_isr_poll(void){
+    unsigned gp=GPIO_IN;
+    int clk=gp&1, data=(gp>>2)&1;
+    int fall=(ps2_lastclk==1 && clk==0);
+    ps2_lastclk=clk;
+    if(!fall) return;
+    switch(ps2_state){
+      case 0: if(data==0){ ps2_state=1; ps2_bit=0; ps2_byte=0; } break;
+      case 1: if(data) ps2_byte|=(unsigned char)(1<<ps2_bit);
+              ps2_bit++;
+              if(ps2_bit==8) ps2_state=2;
+              break;
+      case 2: ps2_state=3; break;
+      default: { unsigned char b=ps2_byte; ps2_state=0; ps2_decode_byte(b); } break;
+    }
+}
+static void tty_poll(void){
+    int c;
+    while((c=uart_getc())>=0) tty_rx(c);
+    while(ps2qt!=ps2qh){
+        int ch=ps2q[ps2qt];
+        ps2qt=(unsigned char)(ps2qt+1);
+        if(ps2qt>=16) ps2qt=0;
+        tty_rx(ch);
+    }
+}
 
 /* ---- scheduler ---- */
 static void idle(void){ tty_poll(); render(); }
@@ -809,7 +889,7 @@ int k_read(int fd,char*buf,int n){
     of=curproc->fd[fd]; if(of<0) return fail(EBADF);
     f=&ofile[of];
     if(n<=0) return 0;
-    if(f->type==FT_TTY){ int i,m; while(tpos>=tlen){ curproc->blk=BK_TTY; curproc->state=ST_SLEEP; sched(); if(sig_interrupts()) return fail(EINTR); } m=tlen-tpos; if(m>n) m=n; for(i=0;i<m;i++) buf[i]=tline[tpos+i]; tpos+=(short)m; if(tpos>=tlen){tpos=0;tlen=0;} return m; }
+    if(f->type==FT_TTY){ int i,m; while(tpos>=tlen){ if(tintr){ tintr=0; tlen=0; tpos=0; return fail(EINTR); } curproc->blk=BK_TTY; curproc->state=ST_SLEEP; sched(); if(sig_interrupts()) return fail(EINTR); } m=tlen-tpos; if(m>n) m=n; for(i=0;i<m;i++) buf[i]=tline[tpos+i]; tpos+=(short)m; if(tpos>=tlen){tpos=0;tlen=0;} return m; }
     if(f->type==FT_NULL) return 0;
     if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; int m; if(!(f->flags&FREAD)) return fail(EBADF); m=in->size - f->off; if(m<0) m=0; if(m>n) m=n; { int i; for(i=0;i<m;i++) buf[i]=(char)in->data[f->off+i]; } f->off+=(short)m; return m; }
     if(f->type==FT_PIPE){ int pp=f->pipe, got=0, m; if(!(f->flags&FREAD)) return fail(EBADF);
@@ -1390,6 +1470,7 @@ int main(void){
     GPIO_OUT=SYNC_HI;
     __asm__ volatile("wsr.vecbase %0" : : "a"(_vectors));
     __asm__ volatile("wsr.ps %0" : : "a"(0));
+    ps2_lastclk=1;
     FRC1_LOAD=LINE_CYCLES; FRC1_CTRL=0x40u|0x80u; vline=0; fcount=0;
     __asm__ volatile("wsr.intenable %0" : : "a"(1u));
     uart_init();
