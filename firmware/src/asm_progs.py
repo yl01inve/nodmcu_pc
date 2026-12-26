@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Assemble the MINX bytecode programs (UNIX_VM.md) into vmprogs.h, and validate
+them with a reference Python VM before they ship.
+
+Image file layout:
+  [0]=0xE1 [1]=ver [2..3]=codelen(LE16) [4..5]=datalen(LE16)
+  [6..]=code (codelen) [..]=init data (datalen)
+exec: code->codemem (PC=0), initdata->datamem[0..datalen), datamem zeroed above.
+
+Data memory is 256 bytes (8-bit addresses): constants (from initdata) in [0,16),
+locals in [16,64), read/name buffer [64,192), argv buffer [192,256).
+
+Usage: python3 asm_progs.py   -> self-tests, writes vmprogs.h
+"""
+import os
+
+OPS = {
+ "HALT":(0x00,0),"PUSHB":(0x01,1),"DROP":(0x02,0),"DUP":(0x03,0),"SWAP":(0x04,0),
+ "OVER":(0x05,0),"ADD":(0x06,0),"SUB":(0x07,0),"LT":(0x08,0),"EQ":(0x09,0),
+ "LOAD":(0x0A,0),"STORE":(0x0B,0),"JMP":(0x0C,2),"JZ":(0x0D,2),"JNZ":(0x0E,2),
+ "SYS":(0x0F,1),"LDL":(0x10,1),"STL":(0x11,1),
+}
+SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdents":7,"getpid":8}
+
+RD=64; ARG=192; Lc,L1,L2,L3,L4 = 16,17,18,19,20   # locals
+
+class A:
+    def __init__(self): self.it=[]
+    def l(self,n): self.it.append(('.lbl',n)); return self
+    def e(self,m,o=0): self.it.append((m,o)); return self
+    def j(self,m,lab): self.it.append((m,('@',lab))); return self
+    def d(self,m,lab): self.it.append((m,('#',lab))); return self   # data addr per operand
+    def sys(self,n): return self.e("SYS",SYS[n])
+    def asm(self, data_labels):
+        pl=0; labels={}; code=[]
+        for t in self.it:
+            if t[0]=='.lbl': labels[t[1]]=pl
+            else:
+                n=OPS[t[0]][1]; code.append((t[0],t[1],pl)); pl+=1+n
+        # data addresses
+        daddr={}; dof=0
+        data=bytearray()
+        for name,b in data_labels.items():
+            daddr[name]=dof; data+=b; dof+=len(b)
+        out=bytearray(); fix=[]
+        for m,oper,at in code:
+            op,n=OPS[m]; out.append(op)
+            if n==0: continue
+            if n==1:
+                if isinstance(oper,tuple) and oper[0]=='#': out.append(daddr[oper[1]])
+                else: out.append(oper & 0xFF)
+            else:  # jump rel16 from after operand
+                after=len(out)+2; out+=b"\0\0"
+                fix.append((len(out)-2, labels[oper[1]]-after))
+        for pos,rel in fix:
+            out[pos]=rel&0xFF; out[pos+1]=(rel>>8)&0xFF
+        hdr=bytes([0xE1,0x00,len(out)&0xFF,(len(out)>>8)&0xFF,len(data)&0xFF,(len(data)>>8)&0xFF])
+        return hdr+bytes(out)+bytes(data)
+
+def p_echo():
+    a=A(); a.sys("argc"); a.e("STL",Lc); a.e("PUSHB",1); a.e("STL",L1)
+    a.l("LOOP"); a.e("LDL",L1); a.e("LDL",Lc); a.e("LT"); a.j("JZ","END")
+    a.e("LDL",L1); a.e("PUSHB",2); a.e("LT"); a.j("JNZ","NOSP")
+    a.e("PUSHB",1); a.d("PUSHB","SPACE"); a.e("PUSHB",1); a.sys("write"); a.e("DROP")
+    a.l("NOSP"); a.e("LDL",L1); a.e("PUSHB",ARG); a.sys("argv"); a.e("STL",L2)
+    a.e("PUSHB",1); a.e("PUSHB",ARG); a.e("LDL",L2); a.sys("write"); a.e("DROP")
+    a.e("LDL",L1); a.e("PUSHB",1); a.e("ADD"); a.e("STL",L1); a.j("JMP","LOOP")
+    a.l("END"); a.e("PUSHB",1); a.d("PUSHB","NL"); a.e("PUSHB",1); a.sys("write"); a.e("DROP")
+    a.e("HALT"); return a, {"SPACE":b" ","NL":b"\n"}
+
+def p_cat():
+    a=A(); a.sys("argc"); a.e("STL",Lc)
+    a.e("LDL",Lc); a.e("PUSHB",2); a.e("LT"); a.j("JNZ","STDIN")
+    a.e("PUSHB",1); a.e("PUSHB",ARG); a.sys("argv"); a.e("DROP")
+    a.e("PUSHB",ARG); a.e("PUSHB",0); a.sys("open"); a.j("JMP","HAVEFD")
+    a.l("STDIN"); a.e("PUSHB",0)
+    a.l("HAVEFD"); a.e("STL",L3); a.l("RL")
+    a.e("LDL",L3); a.e("PUSHB",RD); a.e("PUSHB",128); a.sys("read"); a.e("STL",L4)
+    a.e("LDL",L4); a.j("JZ","RD")
+    a.e("PUSHB",1); a.e("PUSHB",RD); a.e("LDL",L4); a.sys("write"); a.e("DROP")
+    a.j("JMP","RL")
+    a.l("RD"); a.e("HALT"); return a, {"NL":b"\n"}
+
+def p_ls():
+    a=A(); a.e("PUSHB",0); a.e("STL",L1); a.l("LOOP")
+    a.e("LDL",L1); a.e("PUSHB",RD); a.sys("getdents"); a.e("STL",L2)
+    a.e("LDL",L2); a.j("JZ","DONE")
+    a.e("PUSHB",1); a.e("PUSHB",RD); a.e("LDL",L2); a.sys("write"); a.e("DROP")
+    a.e("PUSHB",1); a.d("PUSHB","NL"); a.e("PUSHB",1); a.sys("write"); a.e("DROP")
+    a.e("LDL",L1); a.e("PUSHB",1); a.e("ADD"); a.e("STL",L1); a.j("JMP","LOOP")
+    a.l("DONE"); a.e("HALT"); return a, {"NL":b"\n"}
+
+PROGS={"echo":p_echo(),"cat":p_cat(),"ls":p_ls()}
+
+# ---------------- reference VM ----------------
+def s16(v): return v-65536 if v>32767 else v
+def runvm(img, argv, files, ents, stdin=b""):
+    clen=img[2]|(img[3]<<8); dlen=img[4]|(img[5]<<8)
+    code=bytearray(img[6:6+clen]); data=bytearray(256); data[:dlen]=img[6+clen:6+clen+dlen]
+    st=[]; pc=0; out=bytearray(); inp=bytearray(stdin); ip=0; n=0
+    while True:
+        n+=1
+        if n>500000: raise SystemExit("vm loop")
+        op=code[pc]; pc+=1
+        if op==0x00: break
+        elif op==0x01: st.append(code[pc]); pc+=1
+        elif op==0x02: st.pop()
+        elif op==0x03: st.append(st[-1])
+        elif op==0x04: st[-1],st[-2]=st[-2],st[-1]
+        elif op==0x05: st.append(st[-2])
+        elif op==0x06: b=st.pop(); a=st.pop(); st.append(a+b)
+        elif op==0x07: b=st.pop(); a=st.pop(); st.append(a-b)
+        elif op==0x08: b=st.pop(); a=st.pop(); st.append(1 if a<b else 0)
+        elif op==0x09: b=st.pop(); a=st.pop(); st.append(1 if a==b else 0)
+        elif op==0x0A: st.append(data[st.pop()])
+        elif op==0x0B: ad=st.pop(); data[ad]=st.pop()&0xFF
+        elif op==0x0C: r=s16(code[pc]|(code[pc+1]<<8)); pc+=2; pc+=r
+        elif op==0x0D: r=s16(code[pc]|(code[pc+1]<<8)); pc+=2; v=st.pop(); pc+= r if v==0 else 0
+        elif op==0x0E: r=s16(code[pc]|(code[pc+1]<<8)); pc+=2; v=st.pop(); pc+= r if v!=0 else 0
+        elif op==0x0F:
+            s=code[pc]; pc+=1
+            if s==0: break
+            elif s==1: ln=st.pop(); ad=st.pop(); st.pop(); out+=bytes(data[ad:ad+ln]); st.append(ln)
+            elif s==2: ln=st.pop(); ad=st.pop(); st.pop(); t=inp[ip:ip+ln]; ip+=len(t); data[ad:ad+len(t)]=t; st.append(len(t))
+            elif s==3: st.pop(); ad=st.pop(); p=bytes(data[ad:ad+32]).split(b"\0")[0]; st.append(3 if p in files else -1)
+            elif s==4: st.pop(); st.append(0)
+            elif s==5: st.append(len(argv))
+            elif s==6: dst=st.pop(); i=st.pop(); b=argv[i].encode(); data[dst:dst+len(b)]=b; st.append(len(b))
+            elif s==7:
+                dst=st.pop(); i=st.pop()
+                if i<len(ents): b=ents[i].encode(); data[dst:dst+len(b)]=b; st.append(len(b))
+                else: st.append(0)
+            elif s==8: st.append(1)
+            else: raise SystemExit("bad sys")
+        elif op==0x10: st.append(data[code[pc]]); pc+=1
+        elif op==0x11: v=st.pop(); data[code[pc]]=v&0xFF; pc+=1
+        else: raise SystemExit("bad op %02x"%op)
+    return bytes(out)
+
+def emit(imgs):
+    L=["/* generated by asm_progs.py - do not edit */","#ifndef VMPROGS_H","#define VMPROGS_H"]
+    for k,b in imgs.items():
+        L.append("static const unsigned char PROG_%s[]={%s};"%(k,",".join(str(x) for x in b)))
+        L.append("#define PROG_%s_LEN %d"%(k,len(b)))
+    L+=["#endif",""]
+    return "\n".join(L)
+
+if __name__=="__main__":
+    imgs={}
+    for k,(a,d) in PROGS.items():
+        img=a.asm(d); imgs[k]=img
+        print("%-5s %3d bytes code+data  %s"%(k,len(img),img.hex()))
+    assert runvm(imgs["echo"],["echo","hello","world"],{},[])==b"hello world\n"
+    assert runvm(imgs["cat"],["cat"],{"readme":b""},[],stdin=b"abc\ndef\n")==b"abc\ndef\n"
+    assert runvm(imgs["ls"],["ls"],{},["readme","motd","passwd"])==b"readme\nmotd\npasswd\n"
+    print("self-test OK")
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"vmprogs.h"),"w").write(emit(imgs))
+    print("wrote vmprogs.h")

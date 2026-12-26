@@ -23,6 +23,8 @@ build ddfighter_fs ddfighter_fs.c
 [ -f dog_data.h ] || gunzip -kf dog_data.h.gz
 build dogshow dogshow.c
 build serial serial.c font.c
+# bsd needs vmprogs.h (bytecode program images for /bin/echo,cat,ls).
+python3 asm_progs.py >/dev/null
 build bsd bsd.c font.c
 build vga256 vga256.c vga.c
 echo "built bios.img + bars.img + ddfighter.img + ddfighter_fs.img + dogshow.img + serial.img + bsd.img + vga256.img (in repo firmware/)"
