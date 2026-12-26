@@ -80,6 +80,18 @@ Arguments are pushed in order (last argument on top); results are pushed.
 | 12 | getcwd | `dest` → len (writes the absolute cwd path to `mem[dest]`) |
 | 13 | fstat | `fd dest` → 0/-1; writes the same 12-byte struct as `stat` |
 | 14 | access | `addr mode` → 0/-1 (permission check) |
+| 15 | errno | → last error number (ENOENT=2, ESRCH=3, EINTR=4, ENOEXEC=8, EBADF=9, ECHILD=10, EACCES=13, EPIPE=32, …) |
+| 16 | kill | `pid sig` → 0/-1 (pid 0 = own group, -1 = all, -pgid = group) |
+| 17 | signal | `sig handler` → old handler (0=DFL, 1=IGN, ≥2=VM handler PC); SIGKILL→EINVAL |
+| 18 | sigreturn | → restores PC/stack saved when a VM handler was entered |
+| 19 | getpgrp | → process group id |
+| 20 | setpgid | `pid pgid` → 0/-1 (0 means current pid) |
+
+A handler is a **VM code offset** (`< codelen`); when a caught signal is pending
+the VM delivers it on return to user code by pushing the saved PC/stack, setting
+PC to the handler, and resuming execution there. The handler ends with SYS 18
+(`sigreturn`). A blocking syscall interrupted by a caught signal returns −1 with
+`errno = EINTR` (4). A VM image is validated on exec (`0xE1`, version 0, lengths).
 
 ## Included programs
 

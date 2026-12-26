@@ -16,14 +16,14 @@
 | `ddfighter_fs.img` | **DDFIGHTER 1 全螢幕 640×480**（需 160 MHz 超頻；像素/掃描線各倍寬） |
 | `dogshow.img` | **30 張狗圖輪播 640×480**（需 160 MHz 超頻；來源圖見 `dogs/`） |
 | `serial.img` | **序列埠終端機 115200 8N1**：UART0 輸出/回音並鏡射到 VGA 文字主控台 |
-| `bsd.img` | **2.11BSD mini-UNIX 序列主控台（完整最小 Unix）**：真 `fork/exec/wait`（複製 process、程式映像由 `/bin` 以 `exec` 載入）、階層式檔案系統（目錄、`/`、`.`、`..`、路徑）、**裝置即檔案** `/dev/tty`·`/dev/null`、真 pipe + `dup2`、`open/close/read/write/lseek/dup/dup2/pipe/exit`、`getpid/getppid` 與基本信號（`^C`→SIGINT）；**檔案中介資料與權限**：`stat/fstat`、`chmod/chown/umask`（真的檢查 r/w/x，root 可繞過）、**硬連結** `link`+`nlink`、`mknod` 造裝置、`chdir/getcwd`（`cd`/`pwd` 為 kernel 呼叫）。規範見 `src/UNIX_DEF.md`，bytecode 程式映像見 `src/UNIX_VM.md` |
+| `bsd.img` | **2.11BSD mini-UNIX 序列主控台（完整最小 Unix）**：真 `fork/exec/wait`（複製 process、程式映像由 `/bin` 以 `exec` 載入）、階層式檔案系統（目錄、`/`、`.`、`..`、路徑）、**裝置即檔案** `/dev/tty`·`/dev/null`、真 pipe + `dup2`（short read、EPIPE、SIGPIPE）、`open/close/read/write/lseek/dup/dup2/pipe/exit`、`getpid/getppid`、**信號**（`signal/kill/sigreturn`、VM handler、阻塞 syscall `EINTR`、SIGKILL 不可捕獲）與**行程群組**（`setpgid/getpgrp`、pipeline 同群組、`^C` 送整組 SIGINT）、**init（pid 1）收養孤兒**、exec 映像驗證（ENOEXEC）；`errno` 逐行程；**檔案中介資料與權限**：`stat/fstat`、`chmod/chown/umask`（真的檢查 r/w/x，root 可繞過）、**硬連結** `link`+`nlink`、`mknod` 造裝置、`chdir/getcwd`（`cd`/`pwd` 為 kernel 呼叫）。規範見 `src/UNIX_DEF.md`，bytecode 程式映像見 `src/UNIX_VM.md` |
 | `src/ddfighter.c` | 格鬥遊戲原始碼（C，framebuffer + FRC1 計時器 ISR 掃出） |
 | `src/ddfighter_fs.c` | 全螢幕格鬥遊戲（160 MHz，逐行 ISR 掃出 640×480） |
 | `src/dogshow.c` | 狗圖輪播原始碼（160 MHz；解 8 色 3bpp 圖進 framebuffer） |
 | `src/serial.c` | 序列終端機原始碼（UART0 + 40×15 文字主控台，輪詢收送） |
-| `src/bsd.c` | 2.11BSD mini-UNIX（完整最小 Unix：fork/exec/wait、階層 FS、`/dev/tty`、pipe、dup2、基本信號、stat/fstat、chmod/chown/umask、link、mknod、chdir/getcwd、getppid；UART I/O） |
+| `src/bsd.c` | 2.11BSD mini-UNIX（完整最小 Unix：fork/exec/wait、階層 FS、`/dev/tty`、pipe、dup2、signal/kill/pgrp/EINTR、init 收養孤兒、stat/fstat、chmod/chown/umask、link、mknod、chdir/getcwd、getppid；UART I/O） |
 | `src/UNIX_DEF.md` | **規範（spec）**：最小 Unix 的官方嚴格定義（MUST/MAY、「可以小不可缺」） |
-| `src/UNIX_VM.md` | bytecode 程式映像格式（`exec` 由檔案載入的「程式」；SYS 0–14，含 stat/chdir/getppid/getcwd） |
+| `src/UNIX_VM.md` | bytecode 程式映像格式（`exec` 由檔案載入的「程式」；SYS 0–20，含 stat/chdir/getppid/getcwd/errno/kill/signal/sigreturn/getpgrp/setpgid） |
 | `src/asm_progs.py` | 把 `/bin/echo,cat,ls,pwd` 組譯成 bytecode → `vmprogs.h`（內含參考 VM 自我測試） |
 | `src/convert_dogs.py` | `dogs/*.png` → `dog_data.h`（縮放 320×240、8 色量化、3bpp 打包） |
 | `src/dog_data.h.gz` | 30 張圖打包資料（864 KB，gzip；build.sh 會自動解壓） |

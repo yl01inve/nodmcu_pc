@@ -21,7 +21,8 @@ OPS = {
  "SYS":(0x0F,1),"LDL":(0x10,1),"STL":(0x11,1),
 }
 SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdents":7,"getpid":8,
-       "stat":9,"chdir":10,"getppid":11,"getcwd":12,"fstat":13,"access":14}
+       "stat":9,"chdir":10,"getppid":11,"getcwd":12,"fstat":13,"access":14,"errno":15,
+       "kill":16,"signal":17,"sigreturn":18,"getpgrp":19,"setpgid":20}
 
 RD=64; ARG=192; Lc,L1,L2,L3,L4 = 16,17,18,19,20   # locals
 
@@ -113,7 +114,7 @@ def s16(v): return v-65536 if v>32767 else v
 def runvm(img, argv, files, ents, stdin=b"", statdb=None):
     clen=img[2]|(img[3]<<8); dlen=img[4]|(img[5]<<8)
     code=bytearray(img[6:6+clen]); data=bytearray(256); data[:dlen]=img[6+clen:6+clen+dlen]
-    st=[]; pc=0; out=bytearray(); inp=bytearray(stdin); ip=0; n=0
+    st=[]; pc=0; out=bytearray(); inp=bytearray(stdin); ip=0; n=0; err=0
     while True:
         n+=1
         if n>500000: raise SystemExit("vm loop")
@@ -138,7 +139,7 @@ def runvm(img, argv, files, ents, stdin=b"", statdb=None):
             if s==0: break
             elif s==1: ln=st.pop(); ad=st.pop(); st.pop(); out+=bytes(data[ad:ad+ln]); st.append(ln)
             elif s==2: ln=st.pop(); ad=st.pop(); st.pop(); t=inp[ip:ip+ln]; ip+=len(t); data[ad:ad+len(t)]=t; st.append(len(t))
-            elif s==3: st.pop(); ad=st.pop(); p=bytes(data[ad:ad+32]).split(b"\0")[0]; st.append(3 if p in files else -1)
+            elif s==3: st.pop(); ad=st.pop(); p=bytes(data[ad:ad+32]).split(b"\0")[0]; ok=3 if p in files else -1; err=0 if ok==3 else 2; st.append(ok)
             elif s==4: st.pop(); st.append(0)
             elif s==5: st.append(len(argv))
             elif s==6: dst=st.pop(); i=st.pop(); b=argv[i].encode(); data[dst:dst+len(b)]=b; st.append(len(b))
@@ -159,6 +160,12 @@ def runvm(img, argv, files, ents, stdin=b"", statdb=None):
             elif s==12: dst=st.pop(); data[dst:dst+1]=b"/"; st.append(1)  # getcwd -> "/"
             elif s==13: dst=st.pop(); st.pop(); st.append(-1)             # fstat (no ofile table here)
             elif s==14: st.pop(); st.pop(); st.append(0)                  # access: allow
+            elif s==15: st.append(err)                                   # errno
+            elif s==16: st.pop(); st.pop(); st.append(0)                 # kill (no signal model here)
+            elif s==17: st.pop(); st.pop(); st.append(0)                 # signal (no handler model here)
+            elif s==18: pass                                             # sigreturn
+            elif s==19: st.append(1)                                     # getpgrp
+            elif s==20: st.pop(); st.pop(); st.append(0)                 # setpgid
             else: raise SystemExit("bad sys")
         elif op==0x10: st.append(data[code[pc]]); pc+=1
         elif op==0x11: v=st.pop(); data[code[pc]]=v&0xFF; pc+=1
@@ -196,6 +203,14 @@ if __name__=="__main__":
     g=A(); g.sys("getppid"); g.e("STL",RD+1)
     g.e("PUSHB",1); g.e("PUSHB",RD+1); g.e("PUSHB",1); g.sys("write"); g.e("DROP"); g.e("HALT")
     assert runvm(g.asm({}),["t"],{},[],statdb={})==b"\x01"
+    # errno(15): failed open sets ENOENT (2)
+    er=A(); er.d("PUSHB","NAME"); er.e("PUSHB",0); er.sys("open"); er.e("DROP"); er.sys("errno"); er.e("STL",RD+1)
+    er.e("PUSHB",1); er.e("PUSHB",RD+1); er.e("PUSHB",1); er.sys("write"); er.e("DROP"); er.e("HALT")
+    assert runvm(er.asm({"NAME":b"missing"}),["t"],{},[],statdb={})==b"\x02"
+    # getpgrp(19) returns the process group id (1 in the reference VM)
+    gp=A(); gp.sys("getpgrp"); gp.e("STL",RD+1)
+    gp.e("PUSHB",1); gp.e("PUSHB",RD+1); gp.e("PUSHB",1); gp.sys("write"); gp.e("DROP"); gp.e("HALT")
+    assert runvm(gp.asm({}),["t"],{},[],statdb={})==b"\x01"
     print("self-test OK")
     open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"vmprogs.h"),"w").write(emit(imgs))
     print("wrote vmprogs.h")

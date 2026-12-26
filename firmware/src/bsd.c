@@ -17,6 +17,40 @@
 #include "vmprogs.h"
 extern const unsigned char font[95 * 16];
 
+/* errno values (per-process; see UNIX_DEF §3.x) */
+#define EPERM   1
+#define ENOENT  2
+#define ESRCH   3
+#define EINTR   4
+#define EIO     5
+#define ENOEXEC 8
+#define EBADF   9
+#define ECHILD  10
+#define EAGAIN  11
+#define ENOMEM  12
+#define EACCES  13
+#define EBUSY   16
+#define EEXIST  17
+#define ENOTDIR 20
+#define EISDIR  21
+#define EINVAL  22
+#define ENFILE  23
+#define EMFILE  24
+#define ENOTTY  25
+#define ENOSPC  28
+#define ESPIPE  29
+#define EPIPE   32
+#define ENOTEMPTY 39
+struct Proc;
+static struct Proc *curproc;
+static int fail(int e);
+
+/* wait() status encoding: normal exit = (status<<8), signal = signo (low 7 bits) */
+#define WIFEXITED(st)   (((st)&0x7f)==0)
+#define WEXITSTATUS(st) (((st)>>8)&0xff)
+#define WIFSIGNALED(st) (((st)&0x7f)!=0)
+#define WTERMSIG(st)    ((st)&0x7f)
+
 /* ---------------- hardware ---------------- */
 #define GPIO_OUT   (*(volatile unsigned*)0x60000300)
 #define GPIO_W1TS  (*(volatile unsigned*)0x60000304)
@@ -128,6 +162,7 @@ static void scopy(char*d,const char*s,int cap){ int i=0; while(s[i]&&i<cap-1){ d
 #define S_IFREG 0100000
 #define S_IFDIR 0040000
 #define S_IFCHR 0020000
+#define S_IFIFO 0010000
 #define S_IRWXU 00700
 #define S_IRUSR 00400
 #define S_IWUSR 00200
@@ -173,9 +208,10 @@ static int path_lookup(const char*path,int rel){
         comp[k]=0;
         while(*p=='/') p++;
         if(k==0) continue;
-        if(cur<0 || itab[cur].type!=T_DIR) return -1;
+        if(cur<0) return fail(ENOENT);
+        if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
         cur = dir_lookup(cur, comp);
-        if(cur<0) return -1;
+        if(cur<0) return fail(ENOENT);
     }
     return cur;
 }
@@ -189,13 +225,16 @@ static int path_create(const char*path,int type,int rel){
         comp[m]=0;
         while(*p=='/') p++;
         if(*p==0){ for(k=0;k<MAXNAME-1&&comp[k];k++) last[k]=comp[k]; last[k]=0; break; }
-        if(cur<0||itab[cur].type!=T_DIR) return -1;
-        { int nx=dir_lookup(cur,comp); if(nx<0) return -1; cur=nx; }
+        if(cur<0) return fail(ENOENT);
+        if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
-    if(cur<0||itab[cur].type!=T_DIR||last[0]==0) return -1;
+    if(last[0]==0) return fail(EINVAL);
+    if(cur<0) return fail(ENOENT);
+    if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
     q=last; (void)q;
-    { int e=dir_lookup(cur,last); if(e>=0){ if(type==T_FILE) itab[e].size=0; return e; } }
-    { int ni=ino_alloc(type); if(ni<0) return -1; if(type==T_DIR) dir_init(ni,cur); dir_add(cur,last,ni); return ni; }
+    { int e=dir_lookup(cur,last); if(e>=0) return e; }
+    { int ni=ino_alloc(type); if(ni<0) return fail(ENOSPC); if(type==T_DIR) dir_init(ni,cur); if(dir_add(cur,last,ni)<0){ itab[ni].type=T_FREE; return fail(ENOSPC); } return ni; }
 }
 static int path_unlink(const char*path,int rel){
     const char*p=path; int cur=(path[0]=='/')?0:rel; char last[MAXNAME];
@@ -206,10 +245,11 @@ static int path_unlink(const char*path,int rel){
         comp[m]=0;
         while(*p=='/') p++;
         if(*p==0){ int k=0; while(comp[k]&&k<MAXNAME-1){ last[k]=comp[k]; k++; } last[k]=0; break; }
-        if(cur<0||itab[cur].type!=T_DIR) return -1;
-        { int nx=dir_lookup(cur,comp); if(nx<0) return -1; cur=nx; }
+        if(cur<0) return fail(ENOENT);
+        if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
-    { int e=dir_lookup(cur,last); if(e<0||e<=0) return -1; if(itab[e].type==T_DIR) return -1; dir_remove(cur,last); if(itab[e].nlink>0) itab[e].nlink--; if(itab[e].nlink<=0) itab[e].type=T_FREE; return 0; }
+    { int e=dir_lookup(cur,last); if(e<0) return fail(ENOENT); if(e<=0) return fail(EPERM); if(itab[e].type==T_DIR) return fail(EISDIR); dir_remove(cur,last); if(itab[e].nlink>0) itab[e].nlink--; if(itab[e].nlink<=0) itab[e].type=T_FREE; return 0; }
 }
 /* resolve the parent directory and final component of a path */
 static int path_lastdir(const char*path,int rel,int*dout,char*last){
@@ -221,29 +261,35 @@ static int path_lastdir(const char*path,int rel,int*dout,char*last){
         comp[m]=0;
         while(*p=='/') p++;
         if(*p==0){ for(k=0;k<MAXNAME-1&&comp[k];k++) last[k]=comp[k]; last[k]=0; break; }
-        if(cur<0||itab[cur].type!=T_DIR) return -1;
-        { int nx=dir_lookup(cur,comp); if(nx<0) return -1; cur=nx; }
+        if(cur<0) return fail(ENOENT);
+        if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
+        { int nx=dir_lookup(cur,comp); if(nx<0) return fail(ENOENT); cur=nx; }
     }
-    if(last[0]==0||cur<0||itab[cur].type!=T_DIR) return -1;
+    if(last[0]==0) return fail(EINVAL);
+    if(cur<0) return fail(ENOENT);
+    if(itab[cur].type!=T_DIR) return fail(ENOTDIR);
     *dout=cur; return 0;
 }
 /* hard link: create newname as a second name for the same inode */
 static int path_link(const char*oldp,const char*newp,int rel){
     int oi=path_lookup(oldp,rel), d, e; char last[MAXNAME];
-    if(oi<0||itab[oi].type==T_DIR) return -1;
+    if(oi<0) return -1;
+    if(itab[oi].type==T_DIR) return fail(EPERM);
     if(path_lastdir(newp,rel,&d,last)<0) return -1;
-    e=dir_lookup(d,last); if(e>=0) return -1;
-    if(dir_add(d,last,oi)<0) return -1;
+    e=dir_lookup(d,last); if(e>=0) return fail(EEXIST);
+    if(dir_add(d,last,oi)<0) return fail(ENOSPC);
     itab[oi].nlink++;
     return 0;
 }
 /* remove an (empty) directory */
 static int path_rmdir(const char*path,int rel){
-    int ino=path_lookup(path,rel), d, e; char last[MAXNAME];
-    if(ino<0||ino<=0||itab[ino].type!=T_DIR) return -1;
-    { int n=dir_nents(ino),i; for(i=0;i<n;i++){ char*q=dir_nth(ino,i); if(q[0]&&!streq(q,".")&&!streq(q,"..")) return -1; } }
+    int ino=path_lookup(path,rel), d, e, i; char last[MAXNAME];
+    if(ino<0) return -1;
+    if(ino<=0) return fail(EPERM);
+    if(itab[ino].type!=T_DIR) return fail(ENOTDIR);
+    { int n=dir_nents(ino); for(i=0;i<n;i++){ char*q=dir_nth(ino,i); if(q[0]&&!streq(q,".")&&!streq(q,"..")) return fail(ENOTEMPTY); } }
     if(path_lastdir(path,rel,&d,last)<0) return -1;
-    e=dir_lookup(d,last); if(e<0) return -1;
+    e=dir_lookup(d,last); if(e<0) return fail(ENOENT);
     dir_remove(d,last); if(itab[ino].nlink>0) itab[ino].nlink--; if(itab[ino].nlink<=0) itab[ino].type=T_FREE;
     return 0;
 }
@@ -269,6 +315,7 @@ static int ino_seed_bytes(const char*path,const unsigned char*b,int n){
 #define FT_NULL 4
 #define FREAD  1
 #define FWRITE 2
+#define FAPPEND 4
 struct File { char type; char flags; short ref; short ino; short pipe; short off; };
 static struct File ofile[NOFILES];
 #define NPIPE 4
@@ -292,15 +339,23 @@ static struct Pipe ptab[NPIPE];
 #define BK_PIPEW 2
 #define BK_TTY 3
 #define BK_CHILD 4
+#define BK_INIT 5
 #define SIG_DFL 0
 #define SIG_IGN 1
+#define NSIG   16
 #define SIGHUP  1
 #define SIGINT  2
+#define SIGQUIT 3
 #define SIGKILL 9
+#define SIGUSR1 10
+#define SIGUSR2 12
+#define SIGPIPE 13
+#define SIGALRM 14
 #define SIGTERM 15
 struct Proc {
     char used, state, blk, pad;
     short pid;
+    short pgid;
     char name[10];
     short fd[NOFILE];
     short cwd;
@@ -308,7 +363,12 @@ struct Proc {
     short exitcode;
     short ppid;
     unsigned short uid, euid, gid, egid, umask;
-    char signaled, sigact[3]; /* sigact[0..2] = HUP/INT/TERM actions */
+    char signaled, insig, sigsp, pad2;
+    short sigh[NSIG];        /* 0=SIG_DFL, 1=SIG_IGN, >=2 VM handler PC */
+    short sigpc;
+    unsigned short sigpend;
+    short codelen;
+    short errno;
     void *sp;
     unsigned stacktop;
     unsigned char vmdata[256];
@@ -316,13 +376,14 @@ struct Proc {
 };
 static struct Proc pt[NPROC];
 static int curidx;
-static struct Proc *curproc;
 static int nextpid;
-static short fgpid;                      /* foreground process for ^C */
+static short fgpgrp;                     /* foreground process group for ^C */
 static void sched(void);
 static void k_exit(int st);
 int  k_open(const char*, int);
 static int perm_ok(int ino, int want);
+static int fail(int e){ curproc->errno=(short)e; return -1; }
+static void wake_pipe(int pp);
 
 /* context switch */
 __asm__(
@@ -357,7 +418,7 @@ static int pipe_alloc(void){ int i; for(i=0;i<NPIPE;i++) if(!ptab[i].used){ ptab
 static int of_dup_ref(int of){ if(of<0) return -1; ofile[of].ref++; if(ofile[of].type==FT_PIPE){ int pp=ofile[of].pipe; if(ofile[of].flags&FWRITE) ptab[pp].writers++; else ptab[pp].readers++; } return of; }
 static void of_release(int of){
     if(of<0) return;
-    if(ofile[of].type==FT_PIPE){ int pp=ofile[of].pipe; if(ofile[of].flags&FWRITE) ptab[pp].writers--; else ptab[pp].readers--; }
+    if(ofile[of].type==FT_PIPE){ int pp=ofile[of].pipe; if(ofile[of].flags&FWRITE) ptab[pp].writers--; else ptab[pp].readers--; if(ptab[pp].readers<=0 || ptab[pp].writers<=0) wake_pipe(pp); }
     ofile[of].ref--;
     if(ofile[of].ref<=0 && ofile[of].type!=FT_TTY){
         if(ofile[of].type==FT_PIPE){ int pp=ofile[of].pipe; if(ptab[pp].readers<=0 && ptab[pp].writers<=0) ptab[pp].used=0; }
@@ -372,10 +433,11 @@ static void wake_pipe(int pp){ int i; for(i=0;i<NPROC;i++) if(pt[i].used && pt[i
 static char tline[128]; static short tlen, tpos;
 static void wake_tty(void){ int i; for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].blk==BK_TTY){ pt[i].blk=BK_NONE; if(pt[i].state==ST_SLEEP) pt[i].state=ST_READY; } }
 static void deliver_signal(short pid,int sig);
+static int deliver_group(short pgid,int sig);
 static void tty_rx(int c){
     if(tpos>=tlen){ tlen=0; tpos=0; }
     if(c=='\r'||c=='\n'){ cons_out('\r'); cons_out('\n'); if(tlen<127) tline[tlen++]='\n'; wake_tty(); }
-    else if(c==0x03){ cons_str("^C\r\n"); if(fgpid>0) deliver_signal(fgpid,SIGINT); }
+    else if(c==0x03){ cons_str("^C\r\n"); if(fgpgrp>0) deliver_group(fgpgrp,SIGINT); }
     else if(c==8||c==127){ if(tlen>tpos){ tlen--; cons_str("\b \b"); } }
     else if(c==0x15){ while(tlen>tpos){ tlen--; cons_str("\b \b"); } }
     else if(c>=32 && c<127){ if(tlen<126){ tline[tlen++]=(char)c; cons_out(c); } }
@@ -403,11 +465,12 @@ static void sched(void){
 static int proc_alloc(void){ int i; for(i=0;i<NPROC;i++) if(!pt[i].used) return i; return -1; }
 static int c_fork(void*ret, unsigned caller_sp, int r12,int r13,int r14,int r15){
     int ci=proc_alloc(), i; struct Proc*c; struct Proc*p=curproc; unsigned size,cdst,cs; unsigned char*src; unsigned char*dst; unsigned*k; unsigned ctop;
-    if(ci<0) return -1;
+    if(ci<0){ curproc->errno=EAGAIN; return -1; }
     c=&pt[ci];
-    c->used=1; c->state=ST_READY; c->blk=BK_NONE; c->pid=(short)++nextpid; c->cwd=p->cwd; c->waitpid=-1; c->exitcode=0; c->signaled=0;
+    c->used=1; c->state=ST_READY; c->blk=BK_NONE; c->pid=(short)++nextpid; c->pgid=p->pgid; c->cwd=p->cwd; c->waitpid=-1; c->exitcode=0; c->signaled=0; c->errno=0;
     c->ppid=p->pid; c->uid=p->uid; c->euid=p->euid; c->gid=p->gid; c->egid=p->egid; c->umask=p->umask;
-    for(i=0;i<3;i++) c->sigact[i]=SIG_DFL;
+    c->insig=0; c->sigsp=0; c->sigpc=0; c->sigpend=0; c->codelen=p->codelen;
+    for(i=0;i<NSIG;i++) c->sigh[i]=p->sigh[i];
     scopy(c->name,p->name,10);
     for(i=0;i<NOFILE;i++) c->fd[i]=(p->fd[i]>=0)?(short)of_dup_ref(p->fd[i]):-1;
     ctop=((unsigned)c->stack+PSTACK)&~15u; c->stacktop=ctop;
@@ -425,37 +488,130 @@ static int c_fork(void*ret, unsigned caller_sp, int r12,int r13,int r14,int r15)
 }
 static int k_wait(int pid,int*status);
 static void run_vm(const unsigned char*img,int imglen,char**argv);
+static int image_ok(const unsigned char*img,int len){
+    int clen,dlen;
+    if(len<6) return -1;
+    if(img[0]!=0xE1 || img[1]!=0x00) return -1;
+    clen=img[2]|(img[3]<<8); dlen=img[4]|(img[5]<<8);
+    if(clen<1 || dlen>256) return -1;
+    if(6+clen+dlen>len) return -1;
+    return 0;
+}
 static void k_exec(const char*path,char**argv){
     int ino=path_lookup(path,curproc->cwd);
     const char*base=path; const char*q=path; while(*q){ if(*q=='/') base=q+1; q++; }
+    if(ino<0 || itab[ino].type!=T_FILE){ curproc->errno=ENOENT; cons_str("exec: "); cons_str(path); cons_str(": not found\r\n"); k_exit(127); }
     scopy(curproc->name,base,10);
-    if(ino<0 || itab[ino].type!=T_FILE){ cons_str("exec: "); cons_str(path); cons_str(": not found\r\n"); k_exit(127); }
-    if(!perm_ok(ino,1)){ cons_str(path); cons_str(": permission denied\r\n"); k_exit(126); }
+    if(!perm_ok(ino,1)){ curproc->errno=EACCES; cons_str(path); cons_str(": permission denied\r\n"); k_exit(126); }
+    if(image_ok(itab[ino].data,itab[ino].size)<0){ curproc->errno=ENOEXEC; cons_str("exec: "); cons_str(path); cons_str(": exec format error\r\n"); k_exit(126); }
+    { int s; for(s=0;s<NSIG;s++) if(curproc->sigh[s]>SIG_IGN) curproc->sigh[s]=SIG_DFL; } /* caught -> DFL, IGN kept */
+    curproc->sigpend=0; curproc->insig=0;
     run_vm(itab[ino].data, itab[ino].size, argv);
     k_exit(1);
 }
+/* reparent children of a dying process to pid 1 (init) */
+static void reparent_orphans(short deadpid){
+    int j, woke=0;
+    for(j=0;j<NPROC;j++) if(pt[j].used && pt[j].ppid==deadpid && pt[j].pid!=1){ pt[j].ppid=1; woke++; }
+    if(woke) for(j=0;j<NPROC;j++) if(pt[j].used && pt[j].blk==BK_INIT){ pt[j].blk=BK_NONE; if(pt[j].state==ST_SLEEP) pt[j].state=ST_READY; }
+}
+static void wake_exit_waiters(short pid){
+    int k;
+    for(k=0;k<NPROC;k++){ if(!pt[k].used) continue;
+        if(pt[k].blk==BK_CHILD && (pt[k].waitpid==pid || pt[k].waitpid<0)){ pt[k].blk=BK_NONE; if(pt[k].state==ST_SLEEP) pt[k].state=ST_READY; }
+        else if(pt[k].state==ST_SLEEP && (pt[k].blk==BK_PIPER||pt[k].blk==BK_PIPEW)){ pt[k].blk=BK_NONE; pt[k].state=ST_READY; } }
+}
+static void proc_kill_i(int i,int sig){
+    int k;
+    for(k=0;k<NOFILE;k++) if(pt[i].fd[k]>=0){ of_release(pt[i].fd[k]); pt[i].fd[k]=-1; }
+    pt[i].state=ST_ZOMBIE; pt[i].signaled=1; pt[i].exitcode=(short)(sig&0x7f);
+    reparent_orphans(pt[i].pid);
+    wake_exit_waiters(pt[i].pid);
+}
+static void signal_proc_i(int i,int sig){
+    int act;
+    if(sig<=0 || sig>=NSIG) return;
+    if(pt[i].pid==1) return;                   /* init ignores signals */
+    if(sig==SIGKILL){ proc_kill_i(i,sig); return; }
+    act=pt[i].sigh[sig];
+    if(act==SIG_IGN) return;
+    if(act==SIG_DFL){ proc_kill_i(i,sig); return; }
+    pt[i].sigpend |= (unsigned short)(1u<<sig);
+    if(pt[i].state==ST_SLEEP){ pt[i].blk=BK_NONE; pt[i].state=ST_READY; }
+}
 static void deliver_signal(short pid,int sig){
-    int i,k;
-    for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pid==pid){
-        int idx=(sig==SIGHUP)?0:(sig==SIGINT)?1:2;
-        if(sig==SIGKILL || pt[i].sigact[idx]==SIG_DFL){
-            for(k=0;k<NOFILE;k++) if(pt[i].fd[k]>=0){ of_release(pt[i].fd[k]); pt[i].fd[k]=-1; }
-            pt[i].state=ST_ZOMBIE; pt[i].signaled=1; pt[i].exitcode=(short)(128+sig);
-            for(k=0;k<NPROC;k++){ if(!pt[k].used) continue;
-                if(pt[k].blk==BK_CHILD && (pt[k].waitpid==pt[i].pid || pt[k].waitpid<0)){ pt[k].blk=BK_NONE; if(pt[k].state==ST_SLEEP) pt[k].state=ST_READY; }
-                else if(pt[k].state==ST_SLEEP && (pt[k].blk==BK_PIPER||pt[k].blk==BK_PIPEW)){ pt[k].blk=BK_NONE; pt[k].state=ST_READY; } }
-        }
+    int i;
+    for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pid==pid) signal_proc_i(i,sig);
+}
+static int deliver_group(short pgid,int sig){
+    int i, n=0;
+    for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pgid==pgid){ signal_proc_i(i,sig); n++; }
+    return n;
+}
+static int k_kill(int pid,int sig){
+    int i, n=0;
+    if(sig<0 || sig>=NSIG) return fail(EINVAL);
+    if(pid>0){ deliver_signal((short)pid,sig); for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pid==pid) n++; }
+    else if(pid==0){ if(sig) signal_proc_i(curidx,sig); n=1; }
+    else if(pid==-1){ for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pid!=1){ if(sig) signal_proc_i(i,sig); n++; } }
+    else { n=deliver_group((short)(-pid),sig); }
+    return n?0:fail(ESRCH);
+}
+static int k_signal(int sig,int handler){
+    short old;
+    if(sig<=0 || sig>=NSIG || sig==SIGKILL) return fail(EINVAL);
+    if(handler<0) return fail(EINVAL);
+    if(handler>=2 && (curproc->codelen<=0 || handler>=curproc->codelen)) return fail(EINVAL);
+    old=curproc->sigh[sig];
+    curproc->sigh[sig]=(short)handler;
+    return (int)old;
+}
+static int k_setpgid(int pid,int pgid){
+    int i;
+    if(pid==0) pid=curproc->pid;
+    if(pgid==0) pgid=pid;
+    if(pgid<1) return fail(EINVAL);
+    for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].pid==pid){ pt[i].pgid=(short)pgid; return 0; }
+    return fail(ESRCH);
+}
+static int k_getpgrp(void){ return curproc->pgid; }
+/* called after waking from a blocking syscall: 1 => return EINTR */
+static int sig_interrupts(void){
+    int s;
+    for(s=1;s<NSIG;s++) if(curproc->sigpend & (1u<<s)){
+        short act=curproc->sigh[s];
+        if(act==SIG_IGN){ curproc->sigpend &= (unsigned short)~(1u<<s); continue; }
+        if(s==SIGKILL || act==SIG_DFL){ curproc->sigpend=0; proc_kill_i(curidx,s); sched(); for(;;){} }
+        if(!curproc->insig) return 1;
     }
+    return 0;
+}
+/* before executing user code: return handler PC (0 = none) */
+static int take_signal(int clen){
+    int s;
+    for(s=1;s<NSIG;s++) if(curproc->sigpend & (1u<<s)){
+        short act=curproc->sigh[s];
+        if(act==SIG_IGN){ curproc->sigpend &= (unsigned short)~(1u<<s); continue; }
+        if(s==SIGKILL || act==SIG_DFL || act<2 || act>=clen){ curproc->sigpend=0; proc_kill_i(curidx,s); sched(); for(;;){} }
+        if(curproc->insig) return 0;
+        curproc->sigpend &= (unsigned short)~(1u<<s);
+        return act;
+    }
+    return 0;
 }
 static int k_wait(int pid,int*status){
     for(;;){
-        int i;
-        for(i=0;i<NPROC;i++) if(pt[i].used && (pid<0 || pt[i].pid==pid) && pt[i].state==ST_ZOMBIE){
+        int i, child=0;
+        for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].ppid==curproc->pid && (pid<0 || pt[i].pid==pid) && pt[i].state==ST_ZOMBIE){
             int st=pt[i].exitcode, who=pt[i].pid; pt[i].used=0; pt[i].state=ST_FREE; if(status)*status=st; return who;
         }
+        for(i=0;i<NPROC;i++) if(pt[i].used && pt[i].ppid==curproc->pid && (pid<0 || pt[i].pid==pid)){ child=1; break; }
+        if(!child) return fail(ECHILD);
         curproc->blk=BK_CHILD; curproc->waitpid=(short)pid; curproc->state=ST_SLEEP; sched();
+        if(sig_interrupts()) return fail(EINTR);
     }
 }
+static void init_main(void){ int st; for(;;){ while(k_wait(-1,&st)<0){ curproc->blk=BK_INIT; curproc->state=ST_SLEEP; sched(); } } }
 
 /* ===================================================================== */
 /*  FILE METADATA / OWNERSHIP / PERMISSION SYSCALLS                      */
@@ -479,31 +635,48 @@ static int fill_stat(int ino,struct kstat*st){
     return 0;
 }
 static int k_stat(const char*path,struct kstat*st){ return fill_stat(path_lookup(path,curproc->cwd),st); }
-static int k_fstat(int fd,struct kstat*st){ int of; if(fd<0||fd>=NOFILE) return -1; of=curproc->fd[fd]; if(of<0) return -1; if(ofile[of].type!=FT_FILE) return -1; return fill_stat(ofile[of].ino,st); }
-static int k_access(const char*path,int mode){ int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1; return perm_ok(ino,mode)?0:-1; }
+static int k_fstat(int fd,struct kstat*st){
+    int of; struct File*f;
+    if(fd<0||fd>=NOFILE) return fail(EBADF);
+    of=curproc->fd[fd]; if(of<0) return fail(EBADF);
+    f=&ofile[of];
+    if(f->type==FT_FILE) return fill_stat(f->ino,st);
+    if(f->type==FT_PIPE){ int pp=f->pipe;
+        st->mode=(unsigned short)(S_IFIFO|0600); st->uid=curproc->euid; st->gid=curproc->egid;
+        st->nlink=1; st->size=ptab[pp].cnt; st->dev=0; return 0; }
+    if(f->type==FT_TTY || f->type==FT_NULL){
+        if(f->ino>=0) return fill_stat(f->ino,st);
+        st->mode=(unsigned short)(S_IFCHR|0666); st->uid=0; st->gid=0; st->nlink=1; st->size=0;
+        st->dev=(f->type==FT_NULL)?DEV_NULL:DEV_CONSOLE; return 0; }
+    return fail(EBADF);
+}
+static int k_access(const char*path,int mode){ int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1; if(!perm_ok(ino,mode&7)) return fail(EACCES); return 0; }
 static int k_chmod(const char*path,unsigned short mode){
     int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1;
-    if(curproc->euid!=0 && itab[ino].uid!=curproc->euid) return -1;
+    if(curproc->euid!=0 && itab[ino].uid!=curproc->euid) return fail(EPERM);
     itab[ino].mode=(unsigned short)((itab[ino].mode&S_IFMT)|(mode&07777)); return 0;
 }
 static int k_chown(const char*path,int uid,int gid){
     int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1;
-    if(curproc->euid!=0) return -1;
+    if(curproc->euid!=0) return fail(EPERM);
     if(uid>=0) itab[ino].uid=(unsigned short)uid;
     if(gid>=0) itab[ino].gid=(unsigned short)gid;
     return 0;
 }
 static int k_chdir(const char*path){
     int ino=path_lookup(path,curproc->cwd);
-    if(ino<0||itab[ino].type!=T_DIR) return -1;
-    if(!perm_ok(ino,1)) return -1;
+    if(ino<0) return -1;
+    if(itab[ino].type!=T_DIR) return fail(ENOTDIR);
+    if(!perm_ok(ino,1)) return fail(EACCES);
     curproc->cwd=(short)ino; return 0;
 }
 static int k_getppid(void){ return curproc->ppid; }
 static int k_umask(int m){ int old=(int)curproc->umask; curproc->umask=(unsigned short)(m&0777); return old; }
 static int k_mknod(const char*path,unsigned short mode,short dev){
-    int ino;
-    if(curproc->euid!=0) return -1;
+    int ino, d; char last[MAXNAME];
+    if(curproc->euid!=0) return fail(EPERM);
+    if(path_lastdir(path,curproc->cwd,&d,last)<0) return -1;
+    if(dir_lookup(d,last)>=0) return fail(EEXIST);
     ino=path_create(path,T_DEV,curproc->cwd); if(ino<0) return -1;
     itab[ino].type=T_DEV; itab[ino].mode=(unsigned short)(S_IFCHR|(mode&07777)); itab[ino].dev=dev; itab[ino].nlink=1;
     return 0;
@@ -533,80 +706,113 @@ static int k_getcwd(char*buf,int cap){
 #define O_TRUNC  0x20
 #define O_APPEND 0x40
 int k_open(const char*name,int flags){
-    int ino, of, fd;
+    int ino, of, fd, acc, want;
     ino = path_lookup(name, curproc->cwd);
     if(ino<0){
-        if(flags&O_CREAT){ ino=path_create(name,T_FILE,curproc->cwd); if(ino<0) return -1; itab[ino].mode=(unsigned short)(S_IFREG|(0777&(~curproc->umask))); }
+        if(flags&O_CREAT){
+            ino=path_create(name,T_FILE,curproc->cwd); if(ino<0) return -1;
+            itab[ino].mode=(unsigned short)(S_IFREG|(0777&(~curproc->umask)));
+            itab[ino].uid=curproc->euid; itab[ino].gid=curproc->egid;
+        }
         else return -1;
     }
     if(itab[ino].type==T_DEV){
         of=of_alloc(itab[ino].dev==DEV_NULL?FT_NULL:FT_TTY,FREAD|FWRITE);
-        if(of<0) return -1;
+        if(of<0) return fail(ENFILE);
         ofile[of].ino=(short)ino;
     }
     else {
-        int acc, want;
-        if(itab[ino].type!=T_FILE) return -1;
+        if(itab[ino].type!=T_FILE) return fail(itab[ino].type==T_DIR?EISDIR:EACCES);
         acc=(flags&O_RDWR)?(FREAD|FWRITE):(flags&O_WRONLY)?FWRITE:FREAD;
         want=((acc&FREAD)?4:0)|((acc&FWRITE)?2:0);
-        if(!perm_ok(ino,want)) return -1;
-        of=of_alloc(FT_FILE,acc);
-        if(of<0) return -1;
+        if(!perm_ok(ino,want)) return fail(EACCES);
+        of=of_alloc(FT_FILE,acc|((flags&O_APPEND)?FAPPEND:0));
+        if(of<0) return fail(ENFILE);
         ofile[of].ino=(short)ino;
         if(flags&O_TRUNC) itab[ino].size=0;
         ofile[of].off=(flags&O_APPEND)?itab[ino].size:0;
     }
-    fd=fd_alloc(curproc); if(fd<0){ of_release(of); return -1; }
+    fd=fd_alloc(curproc); if(fd<0){ of_release(of); return fail(EMFILE); }
     curproc->fd[fd]=(short)of; return fd;
 }
+int k_creat(const char*name){ return k_open(name,O_WRONLY|O_CREAT|O_TRUNC); }
 int k_close(int fd){
-    int of; if(fd<0||fd>=NOFILE) return -1;
-    of=curproc->fd[fd]; if(of<0) return -1;
+    int of, pp; if(fd<0||fd>=NOFILE) return fail(EBADF);
+    of=curproc->fd[fd]; if(of<0) return fail(EBADF);
+    pp=ofile[of].pipe;
     of_release(of); curproc->fd[fd]=-1;
-    wake_pipe(ofile[of].pipe>=0?ofile[of].pipe:0);
+    if(pp>=0) wake_pipe(pp);
     return 0;
 }
 int k_read(int fd,char*buf,int n){
     int of; struct File*f;
-    if(fd<0||fd>=NOFILE) return -1;
-    of=curproc->fd[fd]; if(of<0) return -1;
+    if(fd<0||fd>=NOFILE) return fail(EBADF);
+    of=curproc->fd[fd]; if(of<0) return fail(EBADF);
     f=&ofile[of];
-    if(f->type==FT_TTY){ int i,m; while(tpos>=tlen){ curproc->blk=BK_TTY; curproc->state=ST_SLEEP; sched(); } m=tlen-tpos; if(m>n) m=n; for(i=0;i<m;i++) buf[i]=tline[tpos+i]; tpos+=(short)m; if(tpos>=tlen){tpos=0;tlen=0;} return m; }
+    if(n<=0) return 0;
+    if(f->type==FT_TTY){ int i,m; while(tpos>=tlen){ curproc->blk=BK_TTY; curproc->state=ST_SLEEP; sched(); if(sig_interrupts()) return fail(EINTR); } m=tlen-tpos; if(m>n) m=n; for(i=0;i<m;i++) buf[i]=tline[tpos+i]; tpos+=(short)m; if(tpos>=tlen){tpos=0;tlen=0;} return m; }
     if(f->type==FT_NULL) return 0;
-    if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; int m=in->size - f->off; if(m<0) m=0; if(m>n) m=n; { int i; for(i=0;i<m;i++) buf[i]=(char)in->data[f->off+i]; } f->off+=(short)m; return m; }
-    if(f->type==FT_PIPE){ int pp=f->pipe, got=0; if(f->flags&FWRITE) return -1;
-        while(got<n){
-            if(ptab[pp].cnt>0){ buf[got++]=(char)ptab[pp].buf[ptab[pp].rpos]; ptab[pp].rpos++; if(ptab[pp].rpos>=PBUF) ptab[pp].rpos=0; ptab[pp].cnt--; wake_pipe(pp); }
-            else if(ptab[pp].writers<=0) break;
-            else { curproc->blk=BK_PIPER; curproc->state=ST_SLEEP; sched(); }
+    if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; int m; if(!(f->flags&FREAD)) return fail(EBADF); m=in->size - f->off; if(m<0) m=0; if(m>n) m=n; { int i; for(i=0;i<m;i++) buf[i]=(char)in->data[f->off+i]; } f->off+=(short)m; return m; }
+    if(f->type==FT_PIPE){ int pp=f->pipe, got=0, m; if(!(f->flags&FREAD)) return fail(EBADF);
+        for(;;){
+            if(ptab[pp].cnt>0){
+                m=ptab[pp].cnt; if(m>n) m=n;
+                while(m>0){ buf[got++]=(char)ptab[pp].buf[ptab[pp].rpos]; ptab[pp].rpos++; if(ptab[pp].rpos>=PBUF) ptab[pp].rpos=0; ptab[pp].cnt--; m--; }
+                wake_pipe(pp);
+                return got;
+            }
+            if(ptab[pp].writers<=0) return 0;
+            curproc->blk=BK_PIPER; curproc->state=ST_SLEEP; sched();
+            if(sig_interrupts()) return fail(EINTR);
         }
-        return got;
     }
-    return -1;
+    return fail(EBADF);
 }
 int k_write(int fd,const char*buf,int n){
     int of; struct File*f; int i;
-    if(fd<0||fd>=NOFILE) return -1;
-    of=curproc->fd[fd]; if(of<0) return -1;
+    if(fd<0||fd>=NOFILE) return fail(EBADF);
+    of=curproc->fd[fd]; if(of<0) return fail(EBADF);
     f=&ofile[of];
+    if(n<=0) return 0;
     if(f->type==FT_TTY){ for(i=0;i<n;i++) cons_out((unsigned char)buf[i]); return n; }
     if(f->type==FT_NULL) return n;
-    if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; for(i=0;i<n;i++){ if(f->off<IDATA) in->data[f->off++]=(unsigned char)buf[i]; } if(f->off>in->size) in->size=f->off; return n; }
-    if(f->type==FT_PIPE){ int pp=f->pipe, done=0; if(!(f->flags&FWRITE)) return -1;
-        while(done<n){ if(ptab[pp].cnt<PBUF){ ptab[pp].buf[ptab[pp].wpos]=(unsigned char)buf[done++]; ptab[pp].wpos++; if(ptab[pp].wpos>=PBUF) ptab[pp].wpos=0; ptab[pp].cnt++; wake_pipe(pp); } else { curproc->blk=BK_PIPEW; curproc->state=ST_SLEEP; sched(); } }
-        return done;
+    if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; if(!(f->flags&FWRITE)) return fail(EBADF); if(f->flags&FAPPEND) f->off=in->size; for(i=0;i<n;i++){ if(f->off<IDATA) in->data[f->off++]=(unsigned char)buf[i]; } if(f->off>in->size) in->size=f->off; return n; }
+    if(f->type==FT_PIPE){ int pp=f->pipe, done=0; if(!(f->flags&FWRITE)) return fail(EBADF);
+        for(;;){
+            if(ptab[pp].readers<=0){
+                curproc->errno=EPIPE;
+                deliver_signal(curproc->pid,SIGPIPE);
+                if(curproc->state==ST_ZOMBIE){ sched(); for(;;){} }
+                return -1;
+            }
+            if(done>=n) return done;
+            if(ptab[pp].cnt<PBUF){ ptab[pp].buf[ptab[pp].wpos]=(unsigned char)buf[done++]; ptab[pp].wpos++; if(ptab[pp].wpos>=PBUF) ptab[pp].wpos=0; ptab[pp].cnt++; wake_pipe(pp); }
+            else { curproc->blk=BK_PIPEW; curproc->state=ST_SLEEP; sched(); if(sig_interrupts()) return fail(EINTR); }
+        }
     }
-    return -1;
+    return fail(EBADF);
 }
-int k_lseek(int fd,int off,int whence){ int of; struct File*f; if(fd<0||fd>=NOFILE) return -1; of=curproc->fd[fd]; if(of<0) return -1; f=&ofile[of]; if(f->type!=FT_FILE) return -1; if(whence==0) f->off=(short)off; else if(whence==2) f->off=(short)(itab[f->ino].size+off); else f->off=(short)(f->off+off); return f->off; }
-int k_dup(int fd){ int of,nf; if(fd<0||fd>=NOFILE) return -1; of=curproc->fd[fd]; if(of<0) return -1; nf=fd_alloc(curproc); if(nf<0) return -1; curproc->fd[nf]=(short)of_dup_ref(of); return nf; }
-int k_dup2(int ofd,int nfd){ int of; if(ofd<0||ofd>=NOFILE||nfd<0||nfd>=NOFILE) return -1; of=curproc->fd[ofd]; if(of<0) return -1; if(ofd==nfd) return nfd; if(curproc->fd[nfd]>=0) of_release(curproc->fd[nfd]); curproc->fd[nfd]=(short)of_dup_ref(of); return nfd; }
-static int k_pipe(int*fds){ int pp=pipe_alloc(), wr, rd, f0, f1; if(pp<0) return -1; wr=of_alloc(FT_PIPE,FWRITE); if(wr<0){ ptab[pp].used=0; return -1; } ofile[wr].pipe=(short)pp; ptab[pp].writers=1; rd=of_alloc(FT_PIPE,FREAD); if(rd<0){ ofile[wr].type=FT_FREE; ptab[pp].used=0; return -1; } ofile[rd].pipe=(short)pp; ptab[pp].readers=1; f0=fd_alloc(curproc); if(f0<0){ of_release(wr); of_release(rd); return -1; } curproc->fd[f0]=(short)rd; f1=fd_alloc(curproc); if(f1<0){ curproc->fd[f0]=-1; of_release(wr); of_release(rd); return -1; } curproc->fd[f1]=(short)wr; fds[0]=f0; fds[1]=f1; return 0; }
+int k_lseek(int fd,int off,int whence){
+    int of; struct File*f;
+    if(fd<0||fd>=NOFILE) return fail(EBADF);
+    of=curproc->fd[fd]; if(of<0) return fail(EBADF);
+    f=&ofile[of];
+    if(f->type!=FT_FILE) return fail(ESPIPE);
+    if(whence==0) f->off=(short)off;
+    else if(whence==2) f->off=(short)(itab[f->ino].size+off);
+    else if(whence==1) f->off=(short)(f->off+off);
+    else return fail(EINVAL);
+    return f->off;
+}
+int k_dup(int fd){ int of,nf; if(fd<0||fd>=NOFILE) return fail(EBADF); of=curproc->fd[fd]; if(of<0) return fail(EBADF); nf=fd_alloc(curproc); if(nf<0) return fail(EMFILE); curproc->fd[nf]=(short)of_dup_ref(of); return nf; }
+int k_dup2(int ofd,int nfd){ int of; if(ofd<0||ofd>=NOFILE||nfd<0||nfd>=NOFILE) return fail(EBADF); of=curproc->fd[ofd]; if(of<0) return fail(EBADF); if(ofd==nfd) return nfd; if(curproc->fd[nfd]>=0) of_release(curproc->fd[nfd]); curproc->fd[nfd]=(short)of_dup_ref(of); return nfd; }
+static int k_pipe(int*fds){ int pp=pipe_alloc(), wr, rd, f0, f1; if(pp<0) return fail(ENFILE); wr=of_alloc(FT_PIPE,FWRITE); if(wr<0){ ptab[pp].used=0; return fail(ENFILE); } ofile[wr].pipe=(short)pp; ptab[pp].writers=1; rd=of_alloc(FT_PIPE,FREAD); if(rd<0){ ofile[wr].type=FT_FREE; ptab[pp].used=0; return fail(ENFILE); } ofile[rd].pipe=(short)pp; ptab[pp].readers=1; f0=fd_alloc(curproc); if(f0<0){ of_release(wr); of_release(rd); return fail(EMFILE); } curproc->fd[f0]=(short)rd; f1=fd_alloc(curproc); if(f1<0){ curproc->fd[f0]=-1; of_release(wr); of_release(rd); return fail(EMFILE); } curproc->fd[f1]=(short)wr; fds[0]=f0; fds[1]=f1; return 0; }
 static void k_exit(int st){
     int i;
     for(i=0;i<NOFILE;i++) if(curproc->fd[i]>=0){ of_release(curproc->fd[i]); curproc->fd[i]=-1; }
-    curproc->state=ST_ZOMBIE; curproc->exitcode=(short)st; curproc->signaled=0;
-    for(i=0;i<NPROC;i++){ if(!pt[i].used) continue; if(pt[i].blk==BK_CHILD && (pt[i].waitpid==curproc->pid || pt[i].waitpid<0)){ pt[i].blk=BK_NONE; if(pt[i].state==ST_SLEEP) pt[i].state=ST_READY; } else if(pt[i].state==ST_SLEEP && (pt[i].blk==BK_PIPER||pt[i].blk==BK_PIPEW)){ pt[i].blk=BK_NONE; pt[i].state=ST_READY; } }
+    curproc->state=ST_ZOMBIE; curproc->exitcode=(short)((st&0xff)<<8); curproc->signaled=0;
+    reparent_orphans(curproc->pid);
+    wake_exit_waiters(curproc->pid);
     sched();
     for(;;){}
 }
@@ -626,11 +832,15 @@ static void run_vm(const unsigned char*img,int imglen,char**argv){
     unsigned char *data=curproc->vmdata;
     int stk[48]; int sp=0; int pc=0; int i,argc=0;
     (void)imglen;
+    curproc->codelen=(short)clen;
     for(i=0;i<256;i++) data[i]=0;
     for(i=0;i<dlen && i<256;i++) data[i]=img[6+clen+i];
     while(argv[argc]) argc++;
     for(;;){
-        int op=code[pc++];
+        int op;
+        if(pc<0||pc>=clen) vm_exit(1);
+        { int h=take_signal(clen); if(h){ curproc->sigpc=(short)pc; curproc->sigsp=(unsigned char)sp; curproc->insig=1; pc=h; continue; } }
+        op=code[pc++];
         if(op==0x00) vm_exit(0);
         else if(op==0x01) stk[sp++]=code[pc++];
         else if(op==0x02) sp--;
@@ -667,6 +877,12 @@ static void run_vm(const unsigned char*img,int imglen,char**argv){
             else if(s==13){ int dst=stk[--sp],fd=stk[--sp]; struct kstat kst;
                 if(k_fstat(fd,&kst)<0) stk[sp++]=-1; else { vm_putstat(data,dst,&kst); stk[sp++]=0; } }
             else if(s==14){ int mode=stk[--sp],ad=stk[--sp]; stk[sp++]=k_access((char*)data+(ad&255),mode); }
+            else if(s==15) stk[sp++]=curproc->errno;
+            else if(s==16){ int sig=stk[--sp],pid=stk[--sp]; stk[sp++]=k_kill(pid,sig); }
+            else if(s==17){ int h=stk[--sp],sig=stk[--sp]; stk[sp++]=k_signal(sig,h); }
+            else if(s==18){ if(!curproc->insig) vm_exit(1); curproc->insig=0; pc=curproc->sigpc; sp=curproc->sigsp; }
+            else if(s==19) stk[sp++]=k_getpgrp();
+            else if(s==20){ int pg=stk[--sp],pid=stk[--sp]; stk[sp++]=k_setpgid(pid,pg); }
             else vm_exit(1);
         }
         else if(op==0x10) stk[sp++]=data[code[pc++]];
@@ -686,7 +902,7 @@ static void w_uint(unsigned v){ char b[12]; int n=0; if(!v){ wc_out('0'); return
 static void w_oct(unsigned v){ char b[12]; int n=0; if(!v){ wc_out('0'); return; } while(v){ int q=0; while(v>=8){ v-=8; q++; } b[n++]=(char)('0'+(int)v); v=(unsigned)q; } while(n) wc_out(b[--n]); }
 static void w_2d(unsigned v){ if(v<10) wc_out('0'); w_uint(v); }
 static int r_getc(int fd){ char c; int r=k_read(fd,&c,1); return (r<=0)?-1:(int)(unsigned char)c; }
-static int open_in(const char*name){ int fd=k_open(name,O_RDONLY); if(fd<0){ e_out(name); e_out(": No such file\r\n"); } return fd; }
+static int open_in(const char*name){ int fd=k_open(name,O_RDONLY); if(fd<0){ e_out(name); e_out(curproc->errno==EACCES?": Permission denied\r\n":": No such file\r\n"); } return fd; }
 
 /* ===================================================================== */
 /*  BUILT-IN COMMANDS (run in a forked child)                            */
@@ -754,6 +970,23 @@ static void cmd_rmdir(void){ if(tokc<2){ e_out("usage: rmdir dir\r\n"); return; 
 static void cmd_mknod(void){ if(tokc<2){ e_out("usage: mknod name [c]\r\n"); return; } if(k_mknod(tok[1],(unsigned short)(S_IFCHR|0666),DEV_NULL)<0) e_out("mknod: failed\r\n"); }
 static void cmd_umask(void){ if(tokc>1){ int v=0; const char*s=tok[1]; while(*s>='0'&&*s<='7'){ v=v*8+(*s-'0'); s++; } k_umask(v); return; } wc_out('0'); w_oct(curproc->umask); wc_out('\r'); wc_out('\n'); }
 static void cmd_id(void){ w_out("uid="); w_uint(curproc->euid); w_out(" gid="); w_uint(curproc->egid); w_out(" ppid="); w_uint((unsigned)curproc->ppid); wc_out('\r'); wc_out('\n'); }
+static void cmd_kill(void){
+    int i=1, sig=SIGTERM;
+    if(tokc<2){ e_out("usage: kill [-sig] pid...\r\n"); return; }
+    if(tok[1][0]=='-' && tok[1][1]){
+        int v=0; const char*s=tok[1]+1; while(*s>='0'&&*s<='9'){ v=v*10+(*s-'0'); s++; } sig=v; i=2;
+    } else if(tokc>2){
+        int v=0; const char*s=tok[2]; while(*s>='0'&&*s<='9'){ v=v*10+(*s-'0'); s++; } sig=v;
+    }
+    if(i>=tokc){ e_out("usage: kill [-sig] pid...\r\n"); return; }
+    for(;i<tokc;i++){
+        int v=0, neg=0; const char*s=tok[i];
+        if(*s=='-'){ neg=1; s++; }
+        while(*s>='0'&&*s<='9'){ v=v*10+(*s-'0'); s++; }
+        if(neg) v=-v;
+        if(k_kill(v,sig)<0){ e_out("kill: "); e_out(tok[i]); e_out(": failed\r\n"); }
+    }
+}
 static void cmd_help(void){
     w_out("cat f     copy files to stdout     cp a b  copy\r\n");
     w_out("df        filesystem usage         echo s  write text\r\n");
@@ -769,9 +1002,10 @@ static void cmd_help(void){
     w_out("rmdir d   remove dir               mknod n make device\r\n");
     w_out("umask [m] set perm mask            id      uid/gid/ppid\r\n");
     w_out("pwd       print cwd (/bin program)\r\n");
+    w_out("kill [-s] p send signal to pid (0=group)\r\n");
     w_out("shell: a ; b   a | b   a > f   a < f   (paths /dir/file)\r\n");
 }
-static void cmd_man(void){ if(tokc<2){ e_out("usage: man cmd\r\n"); return; } if(streq(tok[1],"fork")) w_out("FORK(2)  duplicate the calling process; child returns 0\r\n"); else if(streq(tok[1],"exec")) w_out("EXEC(2)  replace image with program file /bin/<name>\r\n"); else if(streq(tok[1],"pipe")) w_out("PIPE(2)  create a byte stream; read blocks, EOF when writers close\r\n"); else if(streq(tok[1],"ls")) w_out("LS(1)  list directory entries (a program, exec'd from /bin)\r\n"); else if(streq(tok[1],"cat")) w_out("CAT(1)  copy files/stdin to stdout (a program)\r\n"); else { e_out("No manual entry for "); e_out(tok[1]); e_out("\r\n"); } }
+static void cmd_man(void){ if(tokc<2){ e_out("usage: man cmd\r\n"); return; } if(streq(tok[1],"fork")) w_out("FORK(2)  duplicate the calling process; child returns 0\r\n"); else if(streq(tok[1],"exec")) w_out("EXEC(2)  replace image with program file /bin/<name>\r\n"); else if(streq(tok[1],"pipe")) w_out("PIPE(2)  create a byte stream; read blocks, EOF when writers close\r\n"); else if(streq(tok[1],"kill")) w_out("KILL(2)  send a signal: kill(pid,sig); pid 0 = own group\r\n"); else if(streq(tok[1],"signal")) w_out("SIGNAL(2) install handler (VM PC or 0=DFL/1=IGN); SIGKILL uncatchable\r\n"); else if(streq(tok[1],"ls")) w_out("LS(1)  list directory entries (a program, exec'd from /bin)\r\n"); else if(streq(tok[1],"cat")) w_out("CAT(1)  copy files/stdin to stdout (a program)\r\n"); else { e_out("No manual entry for "); e_out(tok[1]); e_out("\r\n"); } }
 
 /* ed */
 #define EDL 36
@@ -817,6 +1051,7 @@ static void run_builtin(char**av){
     else if(streq(tok[0],"mknod")) cmd_mknod();
     else if(streq(tok[0],"umask")) cmd_umask();
     else if(streq(tok[0],"id")) cmd_id();
+    else if(streq(tok[0],"kill")) cmd_kill();
     else if(streq(tok[0],"cp")) cmd_cp();
     else if(streq(tok[0],"mv")) cmd_mv();
     else if(streq(tok[0],"wc")) cmd_wc();
@@ -860,17 +1095,18 @@ static int tokenize(char*s,char**out,int max){
 static char job_pids[4]; static int job_np;
 static int run_job(char*l){
     static char *T[32]; int nt,i,s,ns=0; char *infile=0,*outfile=0;
-    static char *stg[4][16]; static int sc[4]; static int pids[4]; int np=0; int prev; int f;
+    static char *stg[4][16]; static int sc[4]; static int pids[4]; int np=0; int prev; int f; int toolong=0; short jg=0;
     nt=tokenize(l,T,32); if(nt==0) return 0;
     sc[0]=0;
     for(i=0;i<nt;i++){
-        if(streq(T[i],"|")){ if(ns<3){ ns++; sc[ns]=0; } }
+        if(streq(T[i],"|")){ if(ns<2){ ns++; sc[ns]=0; } else toolong=1; }
         else if(streq(T[i],">")){ if(i+1<nt) outfile=T[++i]; }
         else if(streq(T[i],"<")){ if(i+1<nt) infile=T[++i]; }
         else { if(sc[ns]<15) stg[ns][sc[ns]++]=T[i]; }
     }
     for(i=0;i<=ns;i++) stg[i][sc[i]]=0;
     if(sc[0]==0) return 0;
+    if(toolong){ e_out("too many pipeline stages\r\n"); return 1; }
 
     /* shell built-ins that must run in the shell process (no pipe/redir) */
     if(ns==0 && !infile && !outfile){
@@ -901,15 +1137,16 @@ static int run_job(char*l){
             run_builtin(stg[s]);
             k_exit(0);
         }
-        if(pid>0){ pids[np++]=pid; }
+        if(pid<0){ e_out("fork: failed\r\n"); if(infd>=0) k_close(infd); if(outfd>=0) k_close(outfd); if(s<ns){ k_close(pf[0]); k_close(pf[1]); } break; }
+        if(pid>0){ if(np<4) pids[np++]=(int)pid; if(s==0) jg=(short)pid; k_setpgid(pid,(int)jg); }
         /* parent closes its copies */
         if(s==0) k_close(infd); else k_close(prev);
         if(s<ns){ k_close(pf[1]); prev=pf[0]; } else { k_close(outfd); prev=-1; }
     }
     job_np=np; for(i=0;i<np;i++) job_pids[i]=(char)pids[i];
-    fgpid=(short)pids[0];
+    fgpgrp=jg;
     for(i=0;i<np;i++){ int st; k_wait(pids[i],&st); }
-    fgpid=-1; job_np=0;
+    fgpgrp=0; job_np=0;
     return 0;
 }
 static int run_line(char*l){
@@ -976,10 +1213,18 @@ int main(void){
     for(i=0;i<NPROC;i++) pt[i].used=0;
     ofile[TTY_OFILE].type=FT_TTY; ofile[TTY_OFILE].flags=FREAD|FWRITE; ofile[TTY_OFILE].ref=30000; ofile[TTY_OFILE].ino=-1; ofile[TTY_OFILE].pipe=-1; ofile[TTY_OFILE].off=0;
 
-    nextpid=0; fgpid=-1;
-    pt[0].used=1; pt[0].state=ST_RUN; pt[0].pid=(short)++nextpid; pt[0].blk=BK_NONE; pt[0].cwd=0;
-    pt[0].ppid=0; pt[0].uid=0; pt[0].euid=0; pt[0].gid=0; pt[0].egid=0; pt[0].umask=022;
-    { int k; for(k=0;k<3;k++) pt[0].sigact[k]=SIG_DFL; }
+    nextpid=0; fgpgrp=0;
+    /* pid 1: init — reap orphaned zombies reparented to it */
+    pt[1].used=1; pt[1].state=ST_READY; pt[1].blk=BK_NONE; pt[1].pid=(short)++nextpid; pt[1].pgid=pt[1].pid; pt[1].ppid=0; pt[1].cwd=0;
+    pt[1].uid=pt[1].euid=pt[1].gid=pt[1].egid=0; pt[1].umask=022; pt[1].errno=0; pt[1].waitpid=-1; pt[1].exitcode=0; pt[1].signaled=0; pt[1].insig=0; pt[1].sigpend=0; pt[1].codelen=0;
+    { int k; for(k=0;k<NSIG;k++) pt[1].sigh[k]=SIG_DFL; for(k=0;k<NOFILE;k++) pt[1].fd[k]=-1; }
+    scopy(pt[1].name,"init",10);
+    pt[1].stacktop=((unsigned)pt[1].stack+PSTACK)&~15u;
+    { unsigned *fr=(unsigned*)(pt[1].stacktop-64); int k; for(k=0;k<16;k++) fr[k]=0; fr[0]=(unsigned)init_main; pt[1].sp=(void*)fr; }
+    /* pid 2: shell (runs on the boot stack) */
+    pt[0].used=1; pt[0].state=ST_RUN; pt[0].pid=(short)++nextpid; pt[0].pgid=pt[0].pid; pt[0].blk=BK_NONE; pt[0].cwd=0;
+    pt[0].ppid=0; pt[0].uid=0; pt[0].euid=0; pt[0].gid=0; pt[0].egid=0; pt[0].umask=022; pt[0].errno=0; pt[0].waitpid=-1; pt[0].exitcode=0; pt[0].signaled=0; pt[0].insig=0; pt[0].sigpend=0; pt[0].codelen=0;
+    { int k; for(k=0;k<NSIG;k++) pt[0].sigh[k]=SIG_DFL; }
     scopy(pt[0].name,"sh",10);
     for(i=0;i<NOFILE;i++) pt[0].fd[i]=-1;
     pt[0].fd[0]=TTY_OFILE; pt[0].fd[1]=TTY_OFILE; pt[0].fd[2]=TTY_OFILE;
