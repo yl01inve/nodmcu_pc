@@ -38,7 +38,7 @@ def pack_row(vals):             # vals: length-8 numpy uint8 array of indices
 
 def convert(path):
     im = Image.open(path).convert("RGB").resize((SW, SH), Image.LANCZOS)
-    q = im.quantize(palette=make_pal_img(), dither=Image.FLOYDSTEINBERG)
+    q = im.quantize(palette=make_pal_img(), dither=Image.NONE)
     idx = np.asarray(q, dtype=np.uint8)          # SH x SW, values 0..7
     out = bytearray()
     for y in range(SH):
