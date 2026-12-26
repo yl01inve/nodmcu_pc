@@ -135,7 +135,7 @@
 </head>
 <body>
 <header>
-  <h1>NodeMCU PC — 網頁模擬器 <span class="ver" title="網頁版本（用於比對快取）">v3.3 · 2026-12-26</span></h1>
+  <h1>NodeMCU PC — 網頁模擬器 <span class="ver" title="網頁版本（用於比對快取）">v3.3.1 · 2026-12-26</span></h1>
   <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）</p>
 </header>
 
@@ -643,6 +643,8 @@ System.prototype.loadExamples=function(){
    ========================================================================= */
 var sys=new System();
 window.addEventListener("keydown",function(e){
+  var t=e.target;
+  if(t && (t.tagName==="INPUT" || t.tagName==="TEXTAREA" || t.tagName==="SELECT" || t.isContentEditable)) return;
   if(!SCAN[e.code]) return;
   if(["Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space","Backspace","Enter"].indexOf(e.code)>=0) e.preventDefault();
   if(e.repeat) return;
