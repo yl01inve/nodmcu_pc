@@ -22,5 +22,6 @@ build ddfighter_fs ddfighter_fs.c
 #   python3 convert_dogs.py ../dogs dog_data.h
 [ -f dog_data.h ] || gunzip -kf dog_data.h.gz
 build dogshow dogshow.c
+build serial serial.c font.c
 build vga256 vga256.c vga.c
-echo "built bios.img + bars.img + ddfighter.img + ddfighter_fs.img + dogshow.img + vga256.img (in repo firmware/)"
+echo "built bios.img + bars.img + ddfighter.img + ddfighter_fs.img + dogshow.img + serial.img + vga256.img (in repo firmware/)"

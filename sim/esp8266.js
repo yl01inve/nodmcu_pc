@@ -27,8 +27,14 @@ function System(opts) {
   /* TIMER FRC1 */
   this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 }; this.frc1Acc = 0;
   this.frc2 = { load: 0, ctrl: 0, count: 0, int: 0 };
-  /* UART */
-  this.uart = { tx: [], clkdiv: 0, status: 0 };
+  /* UART (strict, bit-level; APB reference clock 80 MHz) */
+  this.uart = {
+    enabled: true, clkdiv: 0, baud: 115200,
+    etx: { q: [], active: false, bit: 0, sh: 0, acc: 0, line: 1, done: 0 },   /* ESP TX   */
+    trx: { state: 0, scnt: 0, acc: 0, dbit: 0, prev: 1, sh: 0, q: [], done: 0 }, /* term RX */
+    ttx: { q: [], active: false, bit: 0, sh: 0, acc: 0, line: 1, done: 0 },   /* term TX  */
+    erx: { state: 0, scnt: 0, acc: 0, dbit: 0, prev: 1, sh: 0, q: [], done: 0 } /* ESP RX  */
+  };
   this.io = {};
 
   /* VGA beam */
@@ -123,7 +129,12 @@ System.prototype.ioRead = function (a, sz) {
     if (r === 0x24) return this._rd32(this.frc2.count >>> 0);
     return 0;
   }
-  if (a >= 0x60000000 && a < 0x60000060) return this._rd32(this.uart.status);
+  if (a >= 0x60000000 && a < 0x60000060) {
+    var off = a - 0x60000000;
+    if (off === 0x00) return this._rd32(this._uartFifoRead());
+    if (off === 0x1C) return this._rd32(this._uartStatus());
+    return 0;
+  }
   return this.io[a] || 0;
 };
 System.prototype.ioWrite = function (a, v) {
@@ -188,10 +199,90 @@ System.prototype._timerReg = function (a, v) {
 
 System.prototype._uartReg = function (a, v) {
   var off = a - 0x60000000;
-  if (off === 0x00) {                                // UART_FIFO write -> TX
-    this.uart.tx.push(v & 0xFF);
-    if (this.onUartTx) this.onUartTx(v & 0xFF);
-  } else if (off === 0x14) this.uart.clkdiv = v;
+  if (off === 0x00) this._uartFifoWrite(v & 0xFF);   // UART_FIFO write -> TX
+  else if (off === 0x14) { this.uart.clkdiv = v >>> 0; this._uartRecompute(); }
+};
+
+/* ---------------- strict UART (bit-level) + terminal bridge --------------- */
+System.prototype._uartRecompute = function () {
+  var d = this.uart.clkdiv & 0xFFFFF;
+  this.uart.baud = d ? Math.floor(80000000 / d) : 115200;
+  if (!this.uart.baud) this.uart.baud = 115200;
+};
+System.prototype._uartFifoWrite = function (b) {
+  var u = this.uart;
+  if (!u.enabled) { if (u.trx.q.length < 8192) u.trx.q.push(b); u.etx.done++; return; }
+  u.etx.q.push(b);
+};
+System.prototype._uartFifoRead = function () {
+  var u = this.uart; return u.erx.q.length ? (u.erx.q.shift() & 0xFF) : 0;
+};
+System.prototype._uartStatus = function () {
+  var u = this.uart;
+  var rxc = u.erx.q.length & 0xFF;
+  var txc = (u.etx.q.length + (u.etx.active ? 1 : 0)) & 0xFF;
+  return (rxc | (txc << 16)) >>> 0;
+};
+System.prototype._txBit = function (t) {              // one bit time of a transmitter
+  if (!t.active) {
+    if (!t.q.length) { t.line = 1; return; }
+    t.sh = t.q.shift() & 0xFF; t.active = true; t.bit = 0; t.line = 0;   // start bit
+    return;
+  }
+  t.bit++;
+  if (t.bit <= 8) t.line = (t.sh >> (t.bit - 1)) & 1; // data LSB first
+  else if (t.bit === 9) t.line = 1;                   // stop bit
+  else { t.active = false; t.line = 1; t.done++; }
+};
+System.prototype._txCycle = function (t) {
+  t.acc += this.uart.baud;
+  if (t.acc < 80000000) return;
+  t.acc -= 80000000; this._txBit(t);
+};
+System.prototype._rxTick = function (r, line) {
+  if (r.state === 0) { if (r.prev === 1 && line === 0) { r.state = 1; r.scnt = 0; } }
+  else if (r.state === 1) {                            // mid of start bit
+    r.scnt++;
+    if (r.scnt >= 8) { if (line === 0) { r.state = 2; r.scnt = 0; r.dbit = 0; r.sh = 0; } else r.state = 0; }
+  } else if (r.state === 2) {                          // 8 data bits
+    r.scnt++;
+    if (r.scnt >= 16) { r.scnt = 0; if (line) r.sh |= (1 << r.dbit); if (++r.dbit === 8) r.state = 3; }
+  } else {                                             // stop bit
+    r.scnt++;
+    if (r.scnt >= 16) { r.scnt = 0; if (line === 1) { if (r.q.length < 8192) r.q.push(r.sh); r.done++; } r.state = 0; }
+  }
+  r.prev = line;
+};
+System.prototype._rxCycle = function (r, line) {
+  r.acc += this.uart.baud * 16;
+  if (r.acc < 80000000) { r.prev = line; return; }
+  r.acc -= 80000000; this._rxTick(r, line);
+};
+System.prototype._uartAdvance = function () {
+  var u = this.uart; if (!u.enabled) return;
+  this._txCycle(u.etx); this._rxCycle(u.trx, u.etx.line);
+  this._txCycle(u.ttx); this._rxCycle(u.erx, u.ttx.line);
+};
+System.prototype._uartReset = function () {
+  var u = this.uart;
+  u.clkdiv = 0; this._uartRecompute();
+  u.etx.q = []; u.etx.active = false; u.etx.bit = 0; u.etx.acc = 0; u.etx.line = 1; u.etx.done = 0;
+  u.trx.state = 0; u.trx.scnt = 0; u.trx.acc = 0; u.trx.prev = 1; u.trx.sh = 0; u.trx.q = []; u.trx.done = 0;
+  u.ttx.q = []; u.ttx.active = false; u.ttx.bit = 0; u.ttx.acc = 0; u.ttx.line = 1; u.ttx.done = 0;
+  u.erx.state = 0; u.erx.scnt = 0; u.erx.acc = 0; u.erx.prev = 1; u.erx.sh = 0; u.erx.q = []; u.erx.done = 0;
+};
+/* public API (same shape as the WASM front-end) */
+System.prototype.uartEnable = function (on) { this.uart.enabled = on ? true : false; };
+System.prototype.uartBaud = function () { return this.uart.baud; };
+System.prototype.uartTake = function () { var u = this.uart; return u.trx.q.length ? (u.trx.q.shift() & 0xFF) : -1; };
+System.prototype.uartSend = function (c) {
+  var u = this.uart;
+  if (!u.enabled) { if (u.erx.q.length < 8192) u.erx.q.push(c & 0xFF); u.erx.done++; return; }
+  u.ttx.q.push(c & 0xFF);
+};
+System.prototype.uartInfo = function () {
+  var u = this.uart;
+  return { enabled: u.enabled, baud: u.baud, txLine: u.etx.line, rxLine: u.ttx.line, tx: u.etx.done, rx: u.erx.done };
 };
 
 /* ---------------- PS/2 keyboard device (drives CLK=GPIO0, DATA=GPIO2) ------
@@ -247,7 +338,7 @@ System.prototype.reset = function () {
   this.beamX = 0; this.beamY = -1; this.vsyncActive = false; this.frames = 0;
   this.frc1 = { load: 0, ctrl: 0, count: 0, int: 0 }; this.frc1Acc = 0;
   this.frc2 = { load: 0, ctrl: 0, count: 0, int: 0 };
-  this.uart.tx = [];
+  this._uartReset();
   this.ps2.queue = []; this.ps2.bits = []; this.ps2.bitIdx = -1; this.ps2.tick = 0; this.ps2.gap = 0;
   this.ps2.clk = 1; this.ps2.data = 1;
   this.cpu.reset(this.resetPc);
@@ -283,6 +374,7 @@ System.prototype.run = function (maxCycles) {
     c.step();
     if (p.bitIdx >= 0 || p.queue.length || p.gap > 0) this._ps2Tick();
     else p.tick++;
+    this._uartAdvance();
     var fc = this.frc1;
     if (fc.ctrl & 0x80) {                            /* FRC1 enabled */
       var dv = (fc.ctrl & 0xF) === 1 ? 16 : (fc.ctrl & 0xF) >= 2 ? 256 : 1;

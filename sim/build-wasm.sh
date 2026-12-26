@@ -6,5 +6,5 @@ cd "$(dirname "$0")"
 clang --target=wasm32 -O3 -nostdlib -ffreestanding -fno-builtin \
   -Wl,--no-entry -Wl,--export-all -Wl,--export-memory -Wl,--allow-undefined \
   -Wl,--initial-memory=8388608 -Wl,-z,stack-size=65536 \
-  -o sim.wasm sim.c vgamon.c
+  -o sim.wasm sim.c vgamon.c uartmon.c
 echo "built sim/sim.wasm ($(wc -c < sim.wasm) bytes)"

@@ -5,6 +5,7 @@
    code; the host (JS) reads the framebuffer and drives the PS/2 device. */
 #include <stdint.h>
 #include "vgamon.h"
+#include "uartmon.h"
 typedef uint8_t  u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
@@ -14,7 +15,6 @@ typedef int32_t  i32;
 
 /* host imports (JS) */
 extern void ps2_edge(int clk, int data);
-extern void uart_tx(int b);
 
 #define DRAM_BASE  0x3FFE8000u
 #define DRAM_SIZE  0x18000u
@@ -53,7 +53,6 @@ static u32 frc1_load, frc1_ctrl, frc1_count, frc1_int;
 static u32 frc2_load, frc2_ctrl, frc2_count, frc2_int;
 static u32 frc1_acc = 0, frc2_acc = 0;
 static int frc1_int_pending = 0;
-static u32 uart_clkdiv = 0;
 
 /* ---------------- CPU interrupt state ---------------- */
 /* Xtensa special registers needed for a level-1 (timer) interrupt:
@@ -114,7 +113,12 @@ static u32 ioRead(u32 a, int sz) {
     if (r == 0x24) return frc2_count;
     return 0;
   }
-  if (a >= 0x60000000u && a < 0x60000060u) return 0;   /* uart.status */
+  if (a >= 0x60000000u && a < 0x60000060u) {   /* uart */
+    u32 off = a - 0x60000000u;
+    if (off == 0x00u) return uartmon_fifo_read();
+    if (off == 0x1Cu) return uartmon_status();
+    return 0;
+  }
   return 0;
 }
 static void ioWrite(u32 a, u32 v) {
@@ -158,8 +162,8 @@ static void timerTick(void) {
 }
 static void uartReg(u32 a, u32 v) {
   u32 off = a - 0x60000000u;
-  if (off == 0x00u) uart_tx((int)(v & 0xFF));
-  else if (off == 0x14u) uart_clkdiv = v;
+  if (off == 0x00u) uartmon_fifo_write(v & 0xFFu);
+  else if (off == 0x14u) uartmon_set_clkdiv(v);
 }
 
 /* ---------------- memory bus ---------------- */
@@ -573,8 +577,8 @@ void sim_reset(void) {
   frc1_acc = frc2_acc = 0; frc1_int_pending = 0;
   ps = 0; intenable = 0; vecbase = 0x40000000u;
   epc1 = eps1 = exccause = excvaddr = 0;
-  uart_clkdiv = 0;
   vgamon_reset();
+  uartmon_reset();
   cpuReset();
 }
 
@@ -602,7 +606,8 @@ void sim_load(int n) {
 
 static int mon_on = 0;
 void sim_mon_set(int on) { mon_on = on; vgamon_set_enabled(on); }
-void sim_set_cpu_hz(int hz) { vgamon_set_cpu_hz((u32)hz); }
+void sim_set_cpu_hz(int hz) { vgamon_set_cpu_hz((u32)hz); uartmon_set_cpu_hz((u32)hz); }
+void sim_uart_set(int on) { uartmon_set_enabled(on); }
 
 u32 sim_run(int maxCycles) {
   u32 end = cycles + (u32)maxCycles;
@@ -610,6 +615,7 @@ u32 sim_run(int maxCycles) {
     step();
     if (ps2_bitIdx >= 0 || ps2_qw != ps2_qr || ps2_gap > 0) ps2Tick();
     else ps2_tick++;
+    uartmon_advance();
     if (mon_on) vgamon_advance(gpio_out);
     timerTick();
   }
@@ -654,3 +660,13 @@ u32 sim_mon_vlines(void) { return vgamon_vlines(); }
 u32 sim_mon_hticks(void) { return vgamon_hticks(); }
 int sim_mon_w(void) { return vgamon_width(); }
 int sim_mon_h(void) { return vgamon_height(); }
+
+/* strict UART + terminal bridge */
+u32 sim_uart_baud(void) { return uartmon_baud(); }
+int sim_uart_take(void) { return uartmon_take_tx(); }
+void sim_uart_send(int c) { uartmon_send_rx(c); }
+int sim_uart_tx_line(void) { return uartmon_tx_line(); }
+int sim_uart_rx_line(void) { return uartmon_rx_line(); }
+u32 sim_uart_tx_count(void) { return uartmon_tx_count(); }
+u32 sim_uart_rx_count(void) { return uartmon_rx_count(); }
+int sim_uart_enabled(void) { return uartmon_enabled(); }

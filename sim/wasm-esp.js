@@ -84,6 +84,20 @@ P.monFb = function () {
   return new Uint8Array(this.exp.memory.buffer, this.exp.sim_mon_fb(), this.exp.sim_mon_w() * this.exp.sim_mon_h());
 };
 
+/* Strict UART + terminal bridge (bit-level serial line). */
+P.uartEnable = function (on) { this.exp.sim_uart_set(on ? 1 : 0); };
+P.uartBaud = function () { return this.exp.sim_uart_baud() >>> 0; };
+P.uartTake = function () { return this.exp.sim_uart_take(); };      /* -1 when empty */
+P.uartSend = function (c) { this.exp.sim_uart_send(c & 0xFF); };
+P.uartInfo = function () {
+  var e = this.exp;
+  return {
+    enabled: !!e.sim_uart_enabled(), baud: e.sim_uart_baud() >>> 0,
+    txLine: e.sim_uart_tx_line() ? 1 : 0, rxLine: e.sim_uart_rx_line() ? 1 : 0,
+    tx: e.sim_uart_tx_count() >>> 0, rx: e.sim_uart_rx_count() >>> 0
+  };
+};
+
 /* Timing-strict readout: the firmware's real HSYNC/VSYNC edge timing. */
 P.vgaTiming = function () {
   var e = this.exp, cpu = this._hz;

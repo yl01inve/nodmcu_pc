@@ -125,11 +125,17 @@
     padding:16px; margin-top:26px;}
   a{color:var(--accent);}
   .mini{font-size:11px; color:var(--muted);}
+  .term{height:190px; overflow:auto; background:#05070a; border:1px solid var(--line); border-radius:8px;
+    padding:10px 12px; font-family:Consolas,monospace; font-size:12.5px; line-height:1.45; color:#c8f0c8;
+    white-space:pre-wrap; word-break:break-word;}
+  .termrow{display:flex; gap:8px; margin-top:10px;}
+  .termrow input{flex:1; background:var(--panel2); color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:7px 10px; font-family:Consolas,monospace; font-size:12.5px;}
 </style>
 </head>
 <body>
 <header>
-  <h1>NodeMCU PC — 網頁模擬器 <span class="ver" title="網頁版本（用於比對快取）">v2.4 · 2026-12-26</span></h1>
+  <h1>NodeMCU PC — 網頁模擬器 <span class="ver" title="網頁版本（用於比對快取）">v2.5 · 2026-12-26</span></h1>
   <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）</p>
 </header>
 
@@ -156,6 +162,7 @@
         <button id="btnPower">⏻ 電源 OFF</button>
         <label class="chk"><input type="checkbox" id="chkSlow"> PS/2 慢動作（看位元）</label>
         <label class="chk"><input type="checkbox" id="chkCRT" checked> 掃描線</label>
+        <label class="chk"><input type="checkbox" id="chkUart" checked> 嚴格 UART（序列埠）</label>
       </div>
 
       <!-- ============ 虛擬鍵盤 ============ -->
@@ -168,6 +175,27 @@
         </p>
       </div>
 
+      <!-- ============ 序列埠終端機 ============ -->
+      <div class="panel" style="margin-top:18px;">
+        <h2>序列埠終端機（嚴格 UART 模擬）</h2>
+        <div class="term" id="termOut"></div>
+        <div class="termrow">
+          <input type="text" id="termIn" placeholder="輸入後按 Enter 送出至 UART（TX=GPIO1 / RX=GPIO3）" autocomplete="off" spellcheck="false">
+          <button id="termSend">送出</button>
+          <button id="termClr">清除</button>
+        </div>
+        <div class="status mini">
+          UART0 · <b id="uartBaud">－</b>
+          · TX <b id="uartTx">0</b> 位元組 <span class="led" id="uartTxLed"></span>
+          · RX <b id="uartRx">0</b> 位元組 <span class="led" id="uartRxLed"></span>
+        </div>
+        <p class="mini" style="margin:8px 0 0;">
+          UART 以<b>位元層級</b>模擬：寫入 <code>UART_FIFO</code> 的位元組會依 <code>UART_CLKDIV</code>
+          算出的鮑率（80MHz APB ÷ CLKDIV）逐位元送出（start / 8 data / stop），終端機再以
+          <b>16× 取樣</b>解框；輸入的文字則以相同方式回灌 ESP8266 的 RX。
+        </p>
+      </div>
+
       <!-- ============ 韌體上傳 ============ -->
       <div class="panel" style="margin-top:18px;">
         <h2>韌體上傳 / 燒錄（Firmware）</h2>
@@ -177,7 +205,7 @@
         </div>
         <div class="fwrow">
           <select id="fwSelect"><option value="">載入範例韌體…</option></select>
-          <button id="btnMonitor">重新載入內建 BIOS</button>
+          <button id="btnMonitor">重新載入內建 DDFIGHTER</button>
           <button id="btnFwReset">重跑目前韌體</button>
         </div>
         <div id="fwStatus">目前韌體：載入中…</div>
@@ -381,10 +409,8 @@ var WIDE = {Backspace:2,Tab:2,CapsLock:2,ShiftLeft:2,ShiftRight:2,Enter:2,Space:
       — PS/2 鍵盤由 GPIO0/GPIO2 以掃描方式讀入（解碼在韌體內）
    ========================================================================= */
 var EXAMPLE_FW = [
-  { file:"ddfighter.img", label:"範例：DDFIGHTER 1 格鬥遊戲（ddfighter.img）" },
-  { file:"vga256.img", label:"範例：VGA 時序測試圖形（vga256.img·espvgax2 時序）" },
-  { file:"bios.img", label:"範例：BIOS 文字終端（bios.img）" },
-  { file:"bars.img", label:"範例：8 色條 + 移動方塊（bars.img）" }
+  { file:"ddfighter.img", label:"範例：DDFIGHTER 1 格鬥遊戲 320x240（ddfighter.img）" },
+  { file:"serial.img", label:"範例：序列埠終端機 115200 8N1（serial.img）" }
 ];
 
 function System(){
@@ -397,7 +423,9 @@ function System(){
   this.pclk=1; this.pdata=1; this.rxActive=false; this.rxBit=0; this.rxByte=0; this.rxParity=0;
   this.shiftL=false; this.shiftR=false; this.caps=false; this.ext=false; this.brk=false;
   this.rxState="IDLE"; this.frameBits="-"; this.lastScan="-"; this.lastKeyText="－"; this.received=0;
+  this.termBuf = "";                                  /* serial terminal scrollback */
   this.esp.onPs2Line = function(clk,data){ self.ps2Line(clk,data); };
+  this.esp.uartEnable(document.getElementById("chkUart").checked);   /* strict UART on by default */
   this.buildKeyboard();
   this.bindEvents();
   this.loadDefaultFirmware();
@@ -476,6 +504,22 @@ System.prototype.frame=function(now){
 System.prototype.updatePanel=function(now){
   var g=function(id,on){ var e=document.getElementById(id); if(e) e.classList.toggle("hi",!!on); };
   var gc=function(id,cls,on){ var e=document.getElementById(id); if(e) e.classList.toggle(cls,!!on); };
+  /* serial terminal: drain the strict UART decoder into the scrollback + panel */
+  if(this.esp.uartTake){
+    var got=false, ch;
+    while((ch=this.esp.uartTake())>=0){ this.termBuf += String.fromCharCode(ch); got=true; }
+    if(got){
+      if(this.termBuf.length>20000) this.termBuf=this.termBuf.slice(-20000);
+      var to=document.getElementById("termOut");
+      to.textContent=this.termBuf; to.scrollTop=to.scrollHeight;
+    }
+    var ui=this.esp.uartInfo();
+    document.getElementById("uartBaud").textContent=(ui.baud/1000).toFixed(1)+" kbaud"+(ui.enabled?"":"（關）");
+    document.getElementById("uartTx").textContent=ui.tx;
+    document.getElementById("uartRx").textContent=ui.rx;
+    document.getElementById("uartTxLed").classList.toggle("on", this.power && ui.txLine===0);
+    document.getElementById("uartRxLed").classList.toggle("on", this.power && ui.rxLine===0);
+  }
   var out=this.esp.gpio_out;
   gc("pinR","red", this.power && (out&(1<<13)));
   gc("pinG","grn", this.power && (out&(1<<14)));
@@ -553,6 +597,14 @@ System.prototype.bindEvents=function(){
   document.getElementById("btnPower").addEventListener("click",function(){ self.powerToggle(); });
   document.getElementById("chkSlow").addEventListener("change",function(e){ self.esp.ps2.bitCycles = e.target.checked?240000:30000; });
   document.getElementById("chkCRT").addEventListener("change",function(e){ document.querySelector(".scanlines").style.display=e.target.checked?"block":"none"; });
+  document.getElementById("chkUart").addEventListener("change",function(e){ self.esp.uartEnable(e.target.checked); });
+  (function(){
+    var tin=document.getElementById("termIn");
+    var send=function(){ var s=tin.value; if(!s) return; for(var i=0;i<s.length;i++) self.esp.uartSend(s.charCodeAt(i)); self.esp.uartSend(13); tin.value=""; };
+    document.getElementById("termSend").addEventListener("click",send);
+    tin.addEventListener("keydown",function(e){ if(e.key==="Enter"){ e.preventDefault(); send(); } });
+    document.getElementById("termClr").addEventListener("click",function(){ self.termBuf=""; document.getElementById("termOut").textContent=""; });
+  })();
   document.getElementById("btnMonitor").addEventListener("click",function(){ self.loadDefaultFirmware(); });
   document.getElementById("btnFwReset").addEventListener("click",function(){ if(self.fwSrc) self.loadFirmwareBytes(self.fwSrc,self.fwName); });
   var file=document.getElementById("fwFile");
