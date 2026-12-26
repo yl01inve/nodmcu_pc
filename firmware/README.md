@@ -16,12 +16,12 @@
 | `ddfighter_fs.img` | **DDFIGHTER 1 全螢幕 640×480**（需 160 MHz 超頻；像素/掃描線各倍寬） |
 | `dogshow.img` | **30 張狗圖輪播 640×480**（需 160 MHz 超頻；來源圖見 `dogs/`） |
 | `serial.img` | **序列埠終端機 115200 8N1**：UART0 輸出/回音並鏡射到 VGA 文字主控台 |
-| `bsd.img` | **2.11BSD mini-UNIX 序列主控台**：真·RAM 檔案系統 + shell（`;`/`\|`/`>`）+ `ed`，I/O 全走 UART0 |
+| `bsd.img` | **2.11BSD mini-UNIX 序列主控台（真核心語意）**：inode 表 + 系統開啟檔表 + 每程序 fd 表 + 真 pipe 物件 + tty 行規（canonical，回音/erase/kill）+ `open/close/read/write/lseek/dup/dup2/pipe/exit` 與模擬 `fork/exec/wait`（程序表 + 排程器 + context switch），shell 的 `\|`/`>`/`<` 全走 kernel（dup2），指令只用 `read(fd)/write(fd)` |
 | `src/ddfighter.c` | 格鬥遊戲原始碼（C，framebuffer + FRC1 計時器 ISR 掃出） |
 | `src/ddfighter_fs.c` | 全螢幕格鬥遊戲（160 MHz，逐行 ISR 掃出 640×480） |
 | `src/dogshow.c` | 狗圖輪播原始碼（160 MHz；解 8 色 3bpp 圖進 framebuffer） |
 | `src/serial.c` | 序列終端機原始碼（UART0 + 40×15 文字主控台，輪詢收送） |
-| `src/bsd.c` | 2.11BSD mini-UNIX（真實 RAM 檔案系統、shell、`ed`；UART I/O） |
+| `src/bsd.c` | 2.11BSD mini-UNIX（真核心：程序表/fd/open-file/inode/pipe 物件、tty 行規、syscall、context switch 排程；UART I/O） |
 | `src/convert_dogs.py` | `dogs/*.png` → `dog_data.h`（縮放 320×240、8 色量化、3bpp 打包） |
 | `src/dog_data.h.gz` | 30 張圖打包資料（864 KB，gzip；build.sh 會自動解壓） |
 | `src/ddf_data.h` | 遊戲資料（CHR-ROM、名稱表、招式表；由原始資料產生） |
