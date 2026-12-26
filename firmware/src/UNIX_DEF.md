@@ -25,9 +25,14 @@
 4. **「裝置即檔案」**：tty 等裝置以檔案節點存在（如 `/dev/tty`），用同一組 `open/read/write/close`。
 5. **`wait()` 回傳子程序 pid 與結束狀態**。
 6. **shell 的 `>`、`<`、`|` 經由 `dup2` 完成**（不是內部緩衝搬移）。
+7. **檔案是「帶中介資料的物件」**：每個檔案有型別、**權限位元**、**擁有者 (uid/gid)**、
+   **連結計數**與大小，可用 `stat`/`fstat` 取得；`chmod`/`chown`/`umask` 可改變；
+   `link` 可建立**硬連結**；`mknod` 可造裝置節點。
+8. **`chdir`/`getcwd` 與 `getppid`**：程序有可變的當前目錄與父子關係。
 
-以下的 MAY（特權模式、MMU/記憶體保護、時鐘搶佔、原生 a.out、多使用者/權限、網路）
-**不是**最小定義的一部分，缺了不算違規。
+以下的 MAY（特權模式、MMU/記憶體保護、時鐘搶佔、原生 a.out、多使用者/登入、
+軟連結、網路）**不是**最小定義的一部分，缺了不算違規。
+（注意：**權限位元**與**硬連結**屬於 §3.8，是 MUST，不在此列。）
 
 ---
 
@@ -72,7 +77,7 @@ A process is the unit of execution. The kernel MUST maintain a process table.
 - **wait(&status)** MUST return the **pid** of a terminated child and store its exit
   status; it MUST block while there are unterminated children and no terminated one;
   it MUST return −1 when the caller has no children.
-- **getpid()** MUST return the caller's pid.
+- **getpid()** MUST return the caller's pid; **getppid()** MUST return the parent's pid.
 - The process table MUST be observable (e.g. via a `ps` view) and MUST NOT leak
   entries across create/terminate cycles.
 
@@ -153,6 +158,28 @@ minimal signal facility:
 - Every requirement above MUST be exercised by **real machine code executing on the
   strict CPU** — no host-side emulation of the semantics.
 
+### 3.8 File metadata, ownership, permissions, and links
+
+A file in Unix is a named object that carries **metadata**, not just bytes.
+
+- **stat(path, &st)** and **fstat(fd, &st)** MUST return a file's metadata:
+  **type** (regular / directory / special), **permission bits**, **size**,
+  **owner (uid/gid)**, **link count (nlink)**, and **device number**.
+- **chmod(path, mode)** MUST change the permission bits (type bits preserved);
+  **chown(path, uid, gid)** MUST change the owner; **umask(mask)** MUST exist and
+  MUST mask the mode of newly created files.
+- The permission model MUST be **enforced**: `open` for read/write and `exec` MUST
+  check the caller's read/write/execute bits against the owner / group / other
+  triplets. Like Unix, a **superuser (uid 0) MAY bypass** the check.
+- **link(old, new)** MUST create a **hard link** — a second directory entry for the
+  same inode. The link count MUST increase; **unlink** MUST decrement it and reclaim
+  the inode only when the count reaches **zero**.
+- **mknod(path, mode, dev)** MUST create a **special (device)** node reachable through
+  the ordinary `open/read/write/close` path.
+- **chdir(path)** MUST set the process' current working directory, and
+  **getcwd(buf)** MUST return its absolute path. These are kernel operations, not
+  shell-only conveniences.
+
 ---
 
 ## 4. Explicitly out of scope (MAY be absent)
@@ -163,7 +190,8 @@ Absence of any of the following does **not** disqualify conformance:
 - an MMU / per-process virtual address spaces;
 - preemptive (clock-interrupt) scheduling — cooperative switching is acceptable;
 - native `a.out`/ELF loading, shared libraries, dynamic linking;
-- multi-user, passwords, file modes/owners, hard/soft links;
+- multi-user logins, passwords, /etc/passwd authentication, setuid;
+- symbolic (soft) links, and more than one file-system (mount);
 - mount points, on-disk file systems, a buffer cache;
 - networking, sockets, ttys beyond the console, job control;
 - floating point, signals beyond §3.5.
@@ -176,12 +204,17 @@ Absence of any of the following does **not** disqualify conformance:
 |---|---|
 | §3.1 fork | `sys_fork` copies the caller's stack + register context; child returns 0 |
 | §3.1 exec | `k_exec` loads a **bytecode program image** from a file (see below) |
-| §3.1 wait/getpid | process table; `k_wait` returns pid + status |
+| §3.1 wait/getpid | process table; `k_wait` returns pid + status; `ppid` per process |
 | §3.2 fds | per-`Proc` `fd[]` table; system `ofile[]`; `open/close/read/write/lseek/dup/dup2/pipe` |
 | §3.3 fs | `itab[]` inodes; directories store `{name, ino}` entries; `path_lookup` handles `/`, `.`, `..` |
-| §3.4 devices | `/dev/tty` is a `T_DEV` inode → the console tty driver |
+| §3.4 devices | `/dev/tty` and `/dev/null` are `T_DEV` inodes → the device switch |
 | §3.5 signals | `signal()/kill()`; tty `^C` → SIGINT |
 | §3.6 shell | native shell; fork+exec+wait; `>`/`<`/`|` via `dup2` |
+| §3.8 stat/fstat | `struct kstat`; `fill_stat`; `stat(1)` builtin; VM `SYS stat/fstat` |
+| §3.8 chmod/chown/umask | `mode`/`uid`/`gid` in `Inode`; `perm_ok` enforced (root bypass); `S_IF*` |
+| §3.8 link | `path_link` adds a second dir entry; `nlink` in `Inode`; `unlink` frees at 0 |
+| §3.8 mknod | `k_mknod` creates a `T_DEV` inode (e.g. `/dev/null`) |
+| §3.8 chdir/getcwd | `k_chdir`/`k_getcwd`; `cd` calls `chdir`, `pwd` is `/bin/pwd` via `getcwd` |
 | §3.7 invariants | all of the above run on the strict Xtensa CPU |
 
 **Program image (bytecode).** Because a native `a.out` loader is explicitly out of

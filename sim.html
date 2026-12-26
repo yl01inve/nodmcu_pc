@@ -135,7 +135,7 @@
 </head>
 <body>
 <header>
-  <h1>NodeMCU PC — WebAssembly 模擬器 <span class="ver" title="網頁版本（用於比對快取）">v2.9 · 2026-12-26</span></h1>
+  <h1>NodeMCU PC — WebAssembly 模擬器 <span class="ver" title="網頁版本（用於比對快取）">v3.0 · 2026-12-26</span></h1>
   <p>ESP8266 NodeMCU · VGA 8 色（3-bit DAC）· PS/2 鍵盤 · 依據硬體設計書逐腳模擬（GPIO13/14/15=R/G/B、GPIO5/4=HSYNC/VSYNC、GPIO0/2=KB CLK/DATA）· 核心為 <b>WebAssembly</b>（比純 JS 快約 2.6×）</p>
 </header>
 
@@ -435,7 +435,7 @@ var EXAMPLE_FW = [
   { file:"ddfighter_fs.img", label:"範例：DDFIGHTER 1 全螢幕 640x480（ddfighter_fs.img·需 160MHz 超頻）" },
   { file:"dogshow.img", label:"範例：30 張狗圖輪播 640x480（dogshow.img·需 160MHz 超頻）" },
   { file:"serial.img", label:"範例：序列埠終端機 115200 8N1（serial.img·80MHz）" },
-  { file:"bsd.img", label:"範例：2.11BSD mini-UNIX 序列主控台（bsd.img·80MHz·完整最小 Unix：fork/exec/wait·階層 FS·/dev/tty·pipe/dup2·程式由 /bin 以 exec 載入）" }
+  { file:"bsd.img", label:"範例：2.11BSD mini-UNIX 序列主控台（bsd.img·80MHz·完整最小 Unix：fork/exec/wait·階層 FS·stat/chmod/ln 權限與連結·/dev/tty·pipe/dup2·程式由 /bin 以 exec 載入）" }
 ];
 /* per-firmware CPU clock (MHz): the full-screen build is compiled for 160 MHz */
 var FW_CLOCK = { "ddfighter_fs.img": 160000000, "dogshow.img": 160000000 };

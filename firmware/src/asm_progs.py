@@ -20,7 +20,8 @@ OPS = {
  "LOAD":(0x0A,0),"STORE":(0x0B,0),"JMP":(0x0C,2),"JZ":(0x0D,2),"JNZ":(0x0E,2),
  "SYS":(0x0F,1),"LDL":(0x10,1),"STL":(0x11,1),
 }
-SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdents":7,"getpid":8}
+SYS = {"exit":0,"write":1,"read":2,"open":3,"close":4,"argc":5,"argv":6,"getdents":7,"getpid":8,
+       "stat":9,"chdir":10,"getppid":11,"getcwd":12,"fstat":13,"access":14}
 
 RD=64; ARG=192; Lc,L1,L2,L3,L4 = 16,17,18,19,20   # locals
 
@@ -72,7 +73,9 @@ def p_cat():
     a=A(); a.sys("argc"); a.e("STL",Lc)
     a.e("LDL",Lc); a.e("PUSHB",2); a.e("LT"); a.j("JNZ","STDIN")
     a.e("PUSHB",1); a.e("PUSHB",ARG); a.sys("argv"); a.e("DROP")
-    a.e("PUSHB",ARG); a.e("PUSHB",0); a.sys("open"); a.j("JMP","HAVEFD")
+    a.e("PUSHB",ARG); a.e("PUSHB",0); a.sys("open")
+    a.e("DUP"); a.e("PUSHB",0); a.e("LT"); a.j("JZ","HAVEFD")   # open failed => exit(1)
+    a.e("PUSHB",1); a.sys("exit")
     a.l("STDIN"); a.e("PUSHB",0)
     a.l("HAVEFD"); a.e("STL",L3); a.l("RL")
     a.e("LDL",L3); a.e("PUSHB",RD); a.e("PUSHB",128); a.sys("read"); a.e("STL",L4)
@@ -82,7 +85,14 @@ def p_cat():
     a.l("RD"); a.e("HALT"); return a, {"NL":b"\n"}
 
 def p_ls():
-    a=A(); a.e("PUSHB",0); a.e("STL",L1); a.l("LOOP")
+    a=A()
+    a.sys("argc"); a.e("PUSHB",2); a.e("LT"); a.j("JNZ","GO")    # if argc<2 list cwd
+    a.e("PUSHB",1); a.e("PUSHB",ARG); a.sys("argv"); a.e("DROP")  # argv(1,ARG)
+    a.e("PUSHB",ARG); a.sys("chdir")
+    a.e("DUP"); a.e("PUSHB",0); a.e("LT"); a.j("JZ","GO")         # chdir failed => exit(1)
+    a.e("PUSHB",1); a.sys("exit")
+    a.l("GO")
+    a.e("PUSHB",0); a.e("STL",L1); a.l("LOOP")
     a.e("LDL",L1); a.e("PUSHB",RD); a.sys("getdents"); a.e("STL",L2)
     a.e("LDL",L2); a.j("JZ","DONE")
     a.e("PUSHB",1); a.e("PUSHB",RD); a.e("LDL",L2); a.sys("write"); a.e("DROP")
@@ -90,11 +100,17 @@ def p_ls():
     a.e("LDL",L1); a.e("PUSHB",1); a.e("ADD"); a.e("STL",L1); a.j("JMP","LOOP")
     a.l("DONE"); a.e("HALT"); return a, {"NL":b"\n"}
 
-PROGS={"echo":p_echo(),"cat":p_cat(),"ls":p_ls()}
+def p_pwd():
+    a=A(); a.e("PUSHB",RD); a.sys("getcwd"); a.e("STL",L4)
+    a.e("PUSHB",1); a.e("PUSHB",RD); a.e("LDL",L4); a.sys("write"); a.e("DROP")
+    a.e("PUSHB",1); a.d("PUSHB","NL"); a.e("PUSHB",1); a.sys("write"); a.e("DROP")
+    a.e("HALT"); return a, {"NL":b"\n"}
+
+PROGS={"echo":p_echo(),"cat":p_cat(),"ls":p_ls(),"pwd":p_pwd()}
 
 # ---------------- reference VM ----------------
 def s16(v): return v-65536 if v>32767 else v
-def runvm(img, argv, files, ents, stdin=b""):
+def runvm(img, argv, files, ents, stdin=b"", statdb=None):
     clen=img[2]|(img[3]<<8); dlen=img[4]|(img[5]<<8)
     code=bytearray(img[6:6+clen]); data=bytearray(256); data[:dlen]=img[6+clen:6+clen+dlen]
     st=[]; pc=0; out=bytearray(); inp=bytearray(stdin); ip=0; n=0
@@ -131,6 +147,18 @@ def runvm(img, argv, files, ents, stdin=b""):
                 if i<len(ents): b=ents[i].encode(); data[dst:dst+len(b)]=b; st.append(len(b))
                 else: st.append(0)
             elif s==8: st.append(1)
+            elif s==9:
+                dst=st.pop(); ad=st.pop(); name=bytes(data[ad:ad+32]).split(b"\0")[0].decode()
+                if statdb and name in statdb:
+                    for k,v in enumerate(statdb[name]):
+                        data[dst+2*k]=v&0xFF; data[dst+2*k+1]=(v>>8)&0xFF
+                    st.append(0)
+                else: st.append(-1)
+            elif s==10: st.pop(); st.append(0)          # chdir
+            elif s==11: st.append(1)                    # getppid
+            elif s==12: dst=st.pop(); data[dst:dst+1]=b"/"; st.append(1)  # getcwd -> "/"
+            elif s==13: dst=st.pop(); st.pop(); st.append(-1)             # fstat (no ofile table here)
+            elif s==14: st.pop(); st.pop(); st.append(0)                  # access: allow
             else: raise SystemExit("bad sys")
         elif op==0x10: st.append(data[code[pc]]); pc+=1
         elif op==0x11: v=st.pop(); data[code[pc]]=v&0xFF; pc+=1
@@ -152,7 +180,22 @@ if __name__=="__main__":
         print("%-5s %3d bytes code+data  %s"%(k,len(img),img.hex()))
     assert runvm(imgs["echo"],["echo","hello","world"],{},[])==b"hello world\n"
     assert runvm(imgs["cat"],["cat"],{"readme":b""},[],stdin=b"abc\ndef\n")==b"abc\ndef\n"
+    assert runvm(imgs["cat"],["cat","missing"],{},[],stdin=b"")==b""     # open failure => exit(1), no output
     assert runvm(imgs["ls"],["ls"],{},["readme","motd","passwd"])==b"readme\nmotd\npasswd\n"
+    assert runvm(imgs["pwd"],["pwd"],{},[],statdb={})==b"/\n"
+    # stat(2): mode of a 0644 file is written little-endian into the data buffer
+    t=A(); t.d("PUSHB","NAME"); t.e("PUSHB",RD); t.sys("stat"); t.e("DROP")
+    t.e("PUSHB",1); t.e("PUSHB",RD); t.e("PUSHB",2); t.sys("write"); t.e("DROP"); t.e("HALT")
+    out=runvm(t.asm({"NAME":b"readme"}),["t"],{},[],statdb={"readme":(0o100644,5,0,0,0,1)})
+    assert out==bytes([0o100644&0xFF,(0o100644>>8)&0xFF]), out
+    # chdir(2) returns 0
+    c=A(); c.d("PUSHB","D"); c.sys("chdir"); c.e("STL",RD+1)
+    c.e("PUSHB",1); c.e("PUSHB",RD+1); c.e("PUSHB",1); c.sys("write"); c.e("DROP"); c.e("HALT")
+    assert runvm(c.asm({"D":b"/bin"}),["t"],{},[],statdb={})==b"\x00"
+    # getppid(2) returns 1 here
+    g=A(); g.sys("getppid"); g.e("STL",RD+1)
+    g.e("PUSHB",1); g.e("PUSHB",RD+1); g.e("PUSHB",1); g.sys("write"); g.e("DROP"); g.e("HALT")
+    assert runvm(g.asm({}),["t"],{},[],statdb={})==b"\x01"
     print("self-test OK")
     open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"vmprogs.h"),"w").write(emit(imgs))
     print("wrote vmprogs.h")

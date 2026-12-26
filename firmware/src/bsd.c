@@ -8,7 +8,10 @@
  *   - per-process fd table + system open-file table + inode table
  *   - real fork() (stack + register copy; child returns 0) and exec() that
  *     loads a program image from a file and runs it
- *   - wait() returns child pid + status; getpid(); minimal signals + tty ^C
+ *   - wait() returns child pid + status; getpid()/getppid(); minimal signals + tty ^C
+ *   - file metadata + ownership + permissions: stat/fstat, chmod/chown, umask,
+ *     enforced r/w/x bits (root bypass); hard links (link, nlink); mknod
+ *   - chdir()/getcwd() as kernel calls (the shell's cd/pwd use them)
  *   - a shell whose '>' '<' '|' go through the kernel via dup2
  */
 #include "vmprogs.h"
@@ -119,10 +122,26 @@ static void scopy(char*d,const char*s,int cap){ int i=0; while(s[i]&&i<cap-1){ d
 #define T_DIR  2
 #define T_DEV  3
 #define DEV_CONSOLE 0
-struct Inode { char type; short size; short dev; unsigned char data[IDATA]; };
+#define DEV_NULL    1
+/* st_mode = file type | permission bits (classic octal) */
+#define S_IFMT  0170000
+#define S_IFREG 0100000
+#define S_IFDIR 0040000
+#define S_IFCHR 0020000
+#define S_IRWXU 00700
+#define S_IRUSR 00400
+#define S_IWUSR 00200
+#define S_IXUSR 00100
+#define S_IRWXG 00070
+#define S_IRWXO 00007
+struct Inode { char type; short size; short dev; unsigned short mode; unsigned short uid; unsigned short gid; short nlink; unsigned char data[IDATA]; };
 static struct Inode itab[NINODE];
 #define DENTSZ 14
-static int ino_alloc(int type){ int i; for(i=0;i<NINODE;i++) if(itab[i].type==T_FREE){ itab[i].type=(char)type; itab[i].size=0; itab[i].dev=-1; return i; } return -1; }
+static int ino_alloc(int type){
+    int i; unsigned short m=(type==T_DIR)?(S_IFDIR|0755):(type==T_DEV)?(S_IFCHR|0666):(S_IFREG|0644);
+    for(i=0;i<NINODE;i++) if(itab[i].type==T_FREE){ itab[i].type=(char)type; itab[i].size=0; itab[i].dev=-1; itab[i].mode=m; itab[i].uid=0; itab[i].gid=0; itab[i].nlink=1; return i; }
+    return -1;
+}
 static int dir_nents(int d){ int s=itab[d].size,n=0; while(s>=DENTSZ){ s-=DENTSZ; n++; } return n; }
 static char* dir_nth(int d,int n){ return (char*)(itab[d].data + n*DENTSZ); }
 static int dir_lookup(int d,const char*name){
@@ -190,17 +209,53 @@ static int path_unlink(const char*path,int rel){
         if(cur<0||itab[cur].type!=T_DIR) return -1;
         { int nx=dir_lookup(cur,comp); if(nx<0) return -1; cur=nx; }
     }
-    { int e=dir_lookup(cur,last); if(e<0) return -1; if(e<=0) return -1; dir_remove(cur,last); itab[e].type=T_FREE; return 0; }
+    { int e=dir_lookup(cur,last); if(e<0||e<=0) return -1; if(itab[e].type==T_DIR) return -1; dir_remove(cur,last); if(itab[e].nlink>0) itab[e].nlink--; if(itab[e].nlink<=0) itab[e].type=T_FREE; return 0; }
 }
-static void ino_seed_file(const char*path,const char*body){
-    int ino=path_create(path,T_FILE,0), j; if(ino<0) return;
+/* resolve the parent directory and final component of a path */
+static int path_lastdir(const char*path,int rel,int*dout,char*last){
+    const char*p=path; int cur=(path[0]=='/')?0:rel, k=0;
+    while(*p=='/') p++;
+    for(;;){
+        char comp[MAXNAME]; int m=0;
+        while(*p && *p!='/' && m<MAXNAME-1) comp[m++]=*p++;
+        comp[m]=0;
+        while(*p=='/') p++;
+        if(*p==0){ for(k=0;k<MAXNAME-1&&comp[k];k++) last[k]=comp[k]; last[k]=0; break; }
+        if(cur<0||itab[cur].type!=T_DIR) return -1;
+        { int nx=dir_lookup(cur,comp); if(nx<0) return -1; cur=nx; }
+    }
+    if(last[0]==0||cur<0||itab[cur].type!=T_DIR) return -1;
+    *dout=cur; return 0;
+}
+/* hard link: create newname as a second name for the same inode */
+static int path_link(const char*oldp,const char*newp,int rel){
+    int oi=path_lookup(oldp,rel), d, e; char last[MAXNAME];
+    if(oi<0||itab[oi].type==T_DIR) return -1;
+    if(path_lastdir(newp,rel,&d,last)<0) return -1;
+    e=dir_lookup(d,last); if(e>=0) return -1;
+    if(dir_add(d,last,oi)<0) return -1;
+    itab[oi].nlink++;
+    return 0;
+}
+/* remove an (empty) directory */
+static int path_rmdir(const char*path,int rel){
+    int ino=path_lookup(path,rel), d, e; char last[MAXNAME];
+    if(ino<0||ino<=0||itab[ino].type!=T_DIR) return -1;
+    { int n=dir_nents(ino),i; for(i=0;i<n;i++){ char*q=dir_nth(ino,i); if(q[0]&&!streq(q,".")&&!streq(q,"..")) return -1; } }
+    if(path_lastdir(path,rel,&d,last)<0) return -1;
+    e=dir_lookup(d,last); if(e<0) return -1;
+    dir_remove(d,last); if(itab[ino].nlink>0) itab[ino].nlink--; if(itab[ino].nlink<=0) itab[ino].type=T_FREE;
+    return 0;
+}
+static int ino_seed_file(const char*path,const char*body){
+    int ino=path_create(path,T_FILE,0), j; if(ino<0) return ino;
     for(j=0; body[j] && j<IDATA; j++) itab[ino].data[j]=(unsigned char)body[j];
-    itab[ino].size=(short)j;
+    itab[ino].size=(short)j; return ino;
 }
-static void ino_seed_bytes(const char*path,const unsigned char*b,int n){
-    int ino=path_create(path,T_FILE,0), j; if(ino<0) return;
+static int ino_seed_bytes(const char*path,const unsigned char*b,int n){
+    int ino=path_create(path,T_FILE,0), j; if(ino<0) return ino;
     for(j=0;j<n && j<IDATA;j++) itab[ino].data[j]=b[j];
-    itab[ino].size=(short)j;
+    itab[ino].size=(short)j; return ino;
 }
 
 /* ===================================================================== */
@@ -211,6 +266,7 @@ static void ino_seed_bytes(const char*path,const unsigned char*b,int n){
 #define FT_TTY  1
 #define FT_FILE 2
 #define FT_PIPE 3
+#define FT_NULL 4
 #define FREAD  1
 #define FWRITE 2
 struct File { char type; char flags; short ref; short ino; short pipe; short off; };
@@ -250,6 +306,8 @@ struct Proc {
     short cwd;
     short waitpid;
     short exitcode;
+    short ppid;
+    unsigned short uid, euid, gid, egid, umask;
     char signaled, sigact[3]; /* sigact[0..2] = HUP/INT/TERM actions */
     void *sp;
     unsigned stacktop;
@@ -264,6 +322,7 @@ static short fgpid;                      /* foreground process for ^C */
 static void sched(void);
 static void k_exit(int st);
 int  k_open(const char*, int);
+static int perm_ok(int ino, int want);
 
 /* context switch */
 __asm__(
@@ -347,6 +406,7 @@ static int c_fork(void*ret, unsigned caller_sp, int r12,int r13,int r14,int r15)
     if(ci<0) return -1;
     c=&pt[ci];
     c->used=1; c->state=ST_READY; c->blk=BK_NONE; c->pid=(short)++nextpid; c->cwd=p->cwd; c->waitpid=-1; c->exitcode=0; c->signaled=0;
+    c->ppid=p->pid; c->uid=p->uid; c->euid=p->euid; c->gid=p->gid; c->egid=p->egid; c->umask=p->umask;
     for(i=0;i<3;i++) c->sigact[i]=SIG_DFL;
     scopy(c->name,p->name,10);
     for(i=0;i<NOFILE;i++) c->fd[i]=(p->fd[i]>=0)?(short)of_dup_ref(p->fd[i]):-1;
@@ -370,6 +430,7 @@ static void k_exec(const char*path,char**argv){
     const char*base=path; const char*q=path; while(*q){ if(*q=='/') base=q+1; q++; }
     scopy(curproc->name,base,10);
     if(ino<0 || itab[ino].type!=T_FILE){ cons_str("exec: "); cons_str(path); cons_str(": not found\r\n"); k_exit(127); }
+    if(!perm_ok(ino,1)){ cons_str(path); cons_str(": permission denied\r\n"); k_exit(126); }
     run_vm(itab[ino].data, itab[ino].size, argv);
     k_exit(1);
 }
@@ -397,6 +458,72 @@ static int k_wait(int pid,int*status){
 }
 
 /* ===================================================================== */
+/*  FILE METADATA / OWNERSHIP / PERMISSION SYSCALLS                      */
+/* ===================================================================== */
+struct kstat { unsigned short mode, uid, gid, nlink; short size, dev; };
+/* want: bit0 = execute, bit1 = write, bit2 = read  (owner/group/other, root bypass) */
+static int perm_ok(int ino,int want){
+    unsigned short m; int bits;
+    if(ino<0) return 0;
+    if(curproc->euid==0) return 1;
+    m=itab[ino].mode;
+    if(curproc->euid==itab[ino].uid) bits=(m>>6)&7;
+    else if(curproc->egid==itab[ino].gid) bits=(m>>3)&7;
+    else bits=m&7;
+    return (bits&want)==want;
+}
+static int fill_stat(int ino,struct kstat*st){
+    if(ino<0) return -1;
+    st->mode=itab[ino].mode; st->uid=itab[ino].uid; st->gid=itab[ino].gid;
+    st->nlink=(unsigned short)itab[ino].nlink; st->size=itab[ino].size; st->dev=itab[ino].dev;
+    return 0;
+}
+static int k_stat(const char*path,struct kstat*st){ return fill_stat(path_lookup(path,curproc->cwd),st); }
+static int k_fstat(int fd,struct kstat*st){ int of; if(fd<0||fd>=NOFILE) return -1; of=curproc->fd[fd]; if(of<0) return -1; if(ofile[of].type!=FT_FILE) return -1; return fill_stat(ofile[of].ino,st); }
+static int k_access(const char*path,int mode){ int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1; return perm_ok(ino,mode)?0:-1; }
+static int k_chmod(const char*path,unsigned short mode){
+    int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1;
+    if(curproc->euid!=0 && itab[ino].uid!=curproc->euid) return -1;
+    itab[ino].mode=(unsigned short)((itab[ino].mode&S_IFMT)|(mode&07777)); return 0;
+}
+static int k_chown(const char*path,int uid,int gid){
+    int ino=path_lookup(path,curproc->cwd); if(ino<0) return -1;
+    if(curproc->euid!=0) return -1;
+    if(uid>=0) itab[ino].uid=(unsigned short)uid;
+    if(gid>=0) itab[ino].gid=(unsigned short)gid;
+    return 0;
+}
+static int k_chdir(const char*path){
+    int ino=path_lookup(path,curproc->cwd);
+    if(ino<0||itab[ino].type!=T_DIR) return -1;
+    if(!perm_ok(ino,1)) return -1;
+    curproc->cwd=(short)ino; return 0;
+}
+static int k_getppid(void){ return curproc->ppid; }
+static int k_umask(int m){ int old=(int)curproc->umask; curproc->umask=(unsigned short)(m&0777); return old; }
+static int k_mknod(const char*path,unsigned short mode,short dev){
+    int ino;
+    if(curproc->euid!=0) return -1;
+    ino=path_create(path,T_DEV,curproc->cwd); if(ino<0) return -1;
+    itab[ino].type=T_DEV; itab[ino].mode=(unsigned short)(S_IFCHR|(mode&07777)); itab[ino].dev=dev; itab[ino].nlink=1;
+    return 0;
+}
+static int k_rmdir(const char*path){ return path_rmdir(path,curproc->cwd); }
+static int k_getcwd(char*buf,int cap){
+    int path[16]; int n=0, cur=curproc->cwd, i, p=0;
+    if(cap<2) return -1;
+    while(n<16){ path[n++]=cur; if(cur==0) break; cur=dir_lookup(cur,".."); if(cur<0) break; }
+    buf[p++]='/';
+    for(i=n-1;i>=1;i--){
+        int d=path[i], child=path[i-1], cnt=dir_nents(d), j; const char*nm="";
+        for(j=0;j<cnt;j++){ char*q=dir_nth(d,j); if(q[0]&&*(short*)(q+MAXNAME)==child){ nm=q; break; } }
+        { int L=0; while(nm[L]&&L<MAXNAME){ if(p<cap-2) buf[p++]=nm[L]; L++; } }
+        if(i>1){ if(p<cap-1) buf[p++]='/'; }
+    }
+    buf[p]=0; return p;
+}
+
+/* ===================================================================== */
 /*  SYSTEM CALLS                                                         */
 /* ===================================================================== */
 #define O_RDONLY 0
@@ -409,13 +536,21 @@ int k_open(const char*name,int flags){
     int ino, of, fd;
     ino = path_lookup(name, curproc->cwd);
     if(ino<0){
-        if(flags&O_CREAT){ ino=path_create(name,T_FILE,curproc->cwd); if(ino<0) return -1; }
+        if(flags&O_CREAT){ ino=path_create(name,T_FILE,curproc->cwd); if(ino<0) return -1; itab[ino].mode=(unsigned short)(S_IFREG|(0777&(~curproc->umask))); }
         else return -1;
     }
-    if(itab[ino].type==T_DEV){ of=of_alloc(FT_TTY,FREAD|FWRITE); if(of<0) return -1; ofile[of].ino=(short)ino; }
+    if(itab[ino].type==T_DEV){
+        of=of_alloc(itab[ino].dev==DEV_NULL?FT_NULL:FT_TTY,FREAD|FWRITE);
+        if(of<0) return -1;
+        ofile[of].ino=(short)ino;
+    }
     else {
+        int acc, want;
         if(itab[ino].type!=T_FILE) return -1;
-        of=of_alloc(FT_FILE,(flags&O_RDWR)?(FREAD|FWRITE):(flags&O_WRONLY)?FWRITE:FREAD);
+        acc=(flags&O_RDWR)?(FREAD|FWRITE):(flags&O_WRONLY)?FWRITE:FREAD;
+        want=((acc&FREAD)?4:0)|((acc&FWRITE)?2:0);
+        if(!perm_ok(ino,want)) return -1;
+        of=of_alloc(FT_FILE,acc);
         if(of<0) return -1;
         ofile[of].ino=(short)ino;
         if(flags&O_TRUNC) itab[ino].size=0;
@@ -437,6 +572,7 @@ int k_read(int fd,char*buf,int n){
     of=curproc->fd[fd]; if(of<0) return -1;
     f=&ofile[of];
     if(f->type==FT_TTY){ int i,m; while(tpos>=tlen){ curproc->blk=BK_TTY; curproc->state=ST_SLEEP; sched(); } m=tlen-tpos; if(m>n) m=n; for(i=0;i<m;i++) buf[i]=tline[tpos+i]; tpos+=(short)m; if(tpos>=tlen){tpos=0;tlen=0;} return m; }
+    if(f->type==FT_NULL) return 0;
     if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; int m=in->size - f->off; if(m<0) m=0; if(m>n) m=n; { int i; for(i=0;i<m;i++) buf[i]=(char)in->data[f->off+i]; } f->off+=(short)m; return m; }
     if(f->type==FT_PIPE){ int pp=f->pipe, got=0; if(f->flags&FWRITE) return -1;
         while(got<n){
@@ -454,6 +590,7 @@ int k_write(int fd,const char*buf,int n){
     of=curproc->fd[fd]; if(of<0) return -1;
     f=&ofile[of];
     if(f->type==FT_TTY){ for(i=0;i<n;i++) cons_out((unsigned char)buf[i]); return n; }
+    if(f->type==FT_NULL) return n;
     if(f->type==FT_FILE){ struct Inode*in=&itab[f->ino]; for(i=0;i<n;i++){ if(f->off<IDATA) in->data[f->off++]=(unsigned char)buf[i]; } if(f->off>in->size) in->size=f->off; return n; }
     if(f->type==FT_PIPE){ int pp=f->pipe, done=0; if(!(f->flags&FWRITE)) return -1;
         while(done<n){ if(ptab[pp].cnt<PBUF){ ptab[pp].buf[ptab[pp].wpos]=(unsigned char)buf[done++]; ptab[pp].wpos++; if(ptab[pp].wpos>=PBUF) ptab[pp].wpos=0; ptab[pp].cnt++; wake_pipe(pp); } else { curproc->blk=BK_PIPEW; curproc->state=ST_SLEEP; sched(); } }
@@ -478,6 +615,11 @@ static void k_exit(int st){
 /*  BYTECODE VM (runs an exec'd program image)                           */
 /* ===================================================================== */
 static void vm_exit(int s){ k_exit(s); }
+static void vm_putstat(unsigned char*data,int dst,const struct kstat*k){
+    unsigned v[6]; int n;
+    v[0]=k->mode; v[1]=(unsigned short)k->size; v[2]=(unsigned short)k->dev; v[3]=k->uid; v[4]=k->gid; v[5]=k->nlink;
+    for(n=0;n<6;n++){ data[(dst+2*n)&255]=(unsigned char)(v[n]&255); data[(dst+2*n+1)&255]=(unsigned char)((v[n]>>8)&255); }
+}
 static void run_vm(const unsigned char*img,int imglen,char**argv){
     int clen=img[2]|(img[3]<<8); int dlen=img[4]|(img[5]<<8);
     const unsigned char*code=img+6;
@@ -517,6 +659,14 @@ static void run_vm(const unsigned char*img,int imglen,char**argv){
                 for(f=0;f<n && name<0;f++){ char*p=dir_nth(curproc->cwd,f); if(!p[0]||streq(p,".")||streq(p,"..")) continue; if(seen==ii) name=f; seen++; }
                 if(name>=0){ char*p=dir_nth(curproc->cwd,name); int L=0; while(p[L]&&L<MAXNAME){ data[(dst+L)&255]=(unsigned char)p[L]; L++; } stk[sp++]=L; } else stk[sp++]=0; }
             else if(s==8) stk[sp++]=curproc->pid;
+            else if(s==9){ int dst=stk[--sp],ad=stk[--sp]; struct kstat kst;
+                if(k_stat((char*)data+(ad&255),&kst)<0) stk[sp++]=-1; else { vm_putstat(data,dst,&kst); stk[sp++]=0; } }
+            else if(s==10){ int ad=stk[--sp]; stk[sp++]=k_chdir((char*)data+(ad&255)); }
+            else if(s==11) stk[sp++]=k_getppid();
+            else if(s==12){ int dst=stk[--sp]; stk[sp++]=k_getcwd((char*)data+(dst&255),64); }
+            else if(s==13){ int dst=stk[--sp],fd=stk[--sp]; struct kstat kst;
+                if(k_fstat(fd,&kst)<0) stk[sp++]=-1; else { vm_putstat(data,dst,&kst); stk[sp++]=0; } }
+            else if(s==14){ int mode=stk[--sp],ad=stk[--sp]; stk[sp++]=k_access((char*)data+(ad&255),mode); }
             else vm_exit(1);
         }
         else if(op==0x10) stk[sp++]=data[code[pc++]];
@@ -533,6 +683,7 @@ static void wc_out(int ch){ char c=(char)ch; k_write(1,&c,1); }
 static void w_out(const char*s){ k_write(1,s,slen(s)); }
 static void e_out(const char*s){ k_write(2,s,slen(s)); }
 static void w_uint(unsigned v){ char b[12]; int n=0; if(!v){ wc_out('0'); return; } while(v){ int q=0; while(v>=10){ v-=10; q++; } b[n++]=(char)('0'+(int)v); v=(unsigned)q; } while(n) wc_out(b[--n]); }
+static void w_oct(unsigned v){ char b[12]; int n=0; if(!v){ wc_out('0'); return; } while(v){ int q=0; while(v>=8){ v-=8; q++; } b[n++]=(char)('0'+(int)v); v=(unsigned)q; } while(n) wc_out(b[--n]); }
 static void w_2d(unsigned v){ if(v<10) wc_out('0'); w_uint(v); }
 static int r_getc(int fd){ char c; int r=k_read(fd,&c,1); return (r<=0)?-1:(int)(unsigned char)c; }
 static int open_in(const char*name){ int fd=k_open(name,O_RDONLY); if(fd<0){ e_out(name); e_out(": No such file\r\n"); } return fd; }
@@ -572,7 +723,37 @@ static unsigned blocks_of(int b){ int r=b,n=0; while(r>0){ r-=(r>=512)?512:r; n+
 static void cmd_df(void){ int i,nents=dir_nents(0), used=0; for(i=1;i<NINODE;i++) if(itab[i].type!=T_FREE) used++; w_out("Filesystem  512-blocks  Used  Avail Capacity\r\n"); w_out("/dev/ram0          "); w_uint(NINODE); w_out("     "); w_uint((unsigned)used); w_out("     "); w_uint((unsigned)(NINODE-used)); w_out("      "); { unsigned pct=0,t=(unsigned)used*100u; while(t>=NINODE){ t-=NINODE; pct++; } w_uint(pct); } w_out("%\r\n"); (void)nents; (void)blocks_of; }
 static void cmd_sync(void){ w_out("syncing... filesystem is memory resident\r\n"); }
 static void cmd_clear(void){ scr_clear(); }
-static void cmd_pwd(void){ w_out("/\r\n"); }
+static void cmd_pwd(void){ char b[64]; k_getcwd(b,64); w_out(b); wc_out('\r'); wc_out('\n'); }
+static void put_perm(unsigned short m){ int i; for(i=0;i<9;i++){ int j=i, bit=1<<(8-i); if(j>=6) j-=6; else if(j>=3) j-=3; wc_out((m&bit)?"rwx"[j]:'-'); } }
+static void cmd_stat(void){
+    struct kstat st; int ino;
+    if(tokc<2){ e_out("usage: stat file\r\n"); return; }
+    ino=path_lookup(tok[1],curproc->cwd);
+    if(ino<0||k_stat(tok[1],&st)<0){ e_out("stat: "); e_out(tok[1]); e_out(": No such file\r\n"); return; }
+    { int t=st.mode&S_IFMT; w_out(t==S_IFDIR?"dir ":(t==S_IFCHR)?"chr ":"reg "); }
+    put_perm((unsigned short)(st.mode&0777));
+    w_out("  nlink="); w_uint(st.nlink);
+    w_out(" uid="); w_uint(st.uid); w_out(" gid="); w_uint(st.gid);
+    w_out(" size="); w_uint((unsigned)st.size); w_out(" ino="); w_uint((unsigned)ino);
+    wc_out('\r'); wc_out('\n');
+}
+static void cmd_chmod(void){
+    int i;
+    if(tokc<3){ e_out("usage: chmod mode file...\r\n"); return; }
+    { unsigned short m=0; const char*s=tok[1]; int v=0; while(*s>='0'&&*s<='7'){ v=v*8+(*s-'0'); s++; } m=(unsigned short)v;
+      for(i=2;i<tokc;i++) if(k_chmod(tok[i],m)<0){ e_out("chmod: "); e_out(tok[i]); e_out(": failed\r\n"); } }
+}
+static void cmd_chown(void){
+    int i;
+    if(tokc<3){ e_out("usage: chown uid file...\r\n"); return; }
+    { int uid=0; const char*s=tok[1]; while(*s>='0'&&*s<='9'){ uid=uid*10+(*s-'0'); s++; }
+      for(i=2;i<tokc;i++) if(k_chown(tok[i],uid,-1)<0){ e_out("chown: "); e_out(tok[i]); e_out(": failed\r\n"); } }
+}
+static void cmd_ln(void){ if(tokc<3){ e_out("usage: ln old new\r\n"); return; } if(path_link(tok[1],tok[2],curproc->cwd)<0) e_out("ln: failed\r\n"); }
+static void cmd_rmdir(void){ if(tokc<2){ e_out("usage: rmdir dir\r\n"); return; } if(k_rmdir(tok[1])<0){ e_out("rmdir: "); e_out(tok[1]); e_out(": failed\r\n"); } }
+static void cmd_mknod(void){ if(tokc<2){ e_out("usage: mknod name [c]\r\n"); return; } if(k_mknod(tok[1],(unsigned short)(S_IFCHR|0666),DEV_NULL)<0) e_out("mknod: failed\r\n"); }
+static void cmd_umask(void){ if(tokc>1){ int v=0; const char*s=tok[1]; while(*s>='0'&&*s<='7'){ v=v*8+(*s-'0'); s++; } k_umask(v); return; } wc_out('0'); w_oct(curproc->umask); wc_out('\r'); wc_out('\n'); }
+static void cmd_id(void){ w_out("uid="); w_uint(curproc->euid); w_out(" gid="); w_uint(curproc->egid); w_out(" ppid="); w_uint((unsigned)curproc->ppid); wc_out('\r'); wc_out('\n'); }
 static void cmd_help(void){
     w_out("cat f     copy files to stdout     cp a b  copy\r\n");
     w_out("df        filesystem usage         echo s  write text\r\n");
@@ -583,6 +764,11 @@ static void cmd_help(void){
     w_out("rm f      remove                   sync    flush\r\n");
     w_out("uname     system name              uptime  time up\r\n");
     w_out("wc f      count lines/words/bytes  date    clock\r\n");
+    w_out("stat f    inode metadata           chmod m f set mode\r\n");
+    w_out("chown u f change owner             ln a b  hard link\r\n");
+    w_out("rmdir d   remove dir               mknod n make device\r\n");
+    w_out("umask [m] set perm mask            id      uid/gid/ppid\r\n");
+    w_out("pwd       print cwd (/bin program)\r\n");
     w_out("shell: a ; b   a | b   a > f   a < f   (paths /dir/file)\r\n");
 }
 static void cmd_man(void){ if(tokc<2){ e_out("usage: man cmd\r\n"); return; } if(streq(tok[1],"fork")) w_out("FORK(2)  duplicate the calling process; child returns 0\r\n"); else if(streq(tok[1],"exec")) w_out("EXEC(2)  replace image with program file /bin/<name>\r\n"); else if(streq(tok[1],"pipe")) w_out("PIPE(2)  create a byte stream; read blocks, EOF when writers close\r\n"); else if(streq(tok[1],"ls")) w_out("LS(1)  list directory entries (a program, exec'd from /bin)\r\n"); else if(streq(tok[1],"cat")) w_out("CAT(1)  copy files/stdin to stdout (a program)\r\n"); else { e_out("No manual entry for "); e_out(tok[1]); e_out("\r\n"); } }
@@ -623,6 +809,14 @@ static void run_builtin(char**av){
     else if(streq(tok[0],"echo")) cmd_echo();
     else if(streq(tok[0],"rm")) cmd_rm();
     else if(streq(tok[0],"mkdir")) cmd_mkdir();
+    else if(streq(tok[0],"rmdir")) cmd_rmdir();
+    else if(streq(tok[0],"ln")) cmd_ln();
+    else if(streq(tok[0],"chmod")) cmd_chmod();
+    else if(streq(tok[0],"chown")) cmd_chown();
+    else if(streq(tok[0],"stat")) cmd_stat();
+    else if(streq(tok[0],"mknod")) cmd_mknod();
+    else if(streq(tok[0],"umask")) cmd_umask();
+    else if(streq(tok[0],"id")) cmd_id();
     else if(streq(tok[0],"cp")) cmd_cp();
     else if(streq(tok[0],"mv")) cmd_mv();
     else if(streq(tok[0],"wc")) cmd_wc();
@@ -680,7 +874,8 @@ static int run_job(char*l){
 
     /* shell built-ins that must run in the shell process (no pipe/redir) */
     if(ns==0 && !infile && !outfile){
-        if(streq(stg[0][0],"cd")){ const char*dir=(sc[0]>1)?stg[0][1]:"/"; int ni=path_lookup(dir,curproc->cwd); if(ni>=0&&itab[ni].type==T_DIR) curproc->cwd=(short)ni; else { e_out("cd: no such directory\r\n"); } return 0; }
+        if(streq(stg[0][0],"cd")){ const char*dir=(sc[0]>1)?stg[0][1]:"/"; if(k_chdir(dir)<0) e_out("cd: no such directory\r\n"); return 0; }
+        if(streq(stg[0][0],"umask")){ run_builtin(stg[0]); return 0; }
         if(streq(stg[0][0],"exit")||streq(stg[0][0],"logout")){ cons_str("logout\r\n"); curproc->cwd=0; return 2; }
     }
 
@@ -733,30 +928,35 @@ static int run_line(char*l){
 /*  BOOT                                                                 */
 /* ===================================================================== */
 static void seed(void){
-    int d,b,dv;
+    int d,b,dv,dn,io;
     dir_init(0,0);                 /* root '/' */
     d=ino_alloc(T_DIR); dir_init(d,0); dir_add(0,"dev",d);
     dv=ino_alloc(T_DEV); itab[dv].dev=DEV_CONSOLE; dir_add(d,"tty",dv);
+    dn=ino_alloc(T_DEV); itab[dn].dev=DEV_NULL;    dir_add(d,"null",dn);
     b=ino_alloc(T_DIR); dir_init(b,0); dir_add(0,"bin",b);
-    ino_seed_bytes("/bin/echo", PROG_echo, PROG_echo_LEN);
-    ino_seed_bytes("/bin/cat",  PROG_cat,  PROG_cat_LEN);
-    ino_seed_bytes("/bin/ls",   PROG_ls,   PROG_ls_LEN);
+    io=ino_seed_bytes("/bin/echo", PROG_echo, PROG_echo_LEN); if(io>=0) itab[io].mode=S_IFREG|0755;
+    io=ino_seed_bytes("/bin/cat",  PROG_cat,  PROG_cat_LEN);  if(io>=0) itab[io].mode=S_IFREG|0755;
+    io=ino_seed_bytes("/bin/ls",   PROG_ls,   PROG_ls_LEN);   if(io>=0) itab[io].mode=S_IFREG|0755;
+    io=ino_seed_bytes("/bin/pwd",  PROG_pwd,  PROG_pwd_LEN);  if(io>=0) itab[io].mode=S_IFREG|0755;
     ino_seed_file("/readme",
         "MINI-UNIX (complete minimal Unix) on the NodeMCU PC.\r\n"
         "Real fork/exec/wait, a hierarchical FS, /dev/tty, pipes and dup2.\r\n"
-        "echo, cat, ls are programs in /bin loaded by exec.  Try:\r\n"
+        "echo, cat, ls, pwd are programs in /bin loaded by exec.  Try:\r\n"
         "  echo hello > note\r\n"
         "  cat note\r\n"
         "  cat readme | grep real\r\n"
         "  ls | wc\r\n"
-        "  ps\r\n");
+        "  stat readme\r\n"
+        "  chmod 600 note\r\n"
+        "  ln note hard\r\n"
+        "  pwd\r\n");
     ino_seed_file("/motd","Welcome to 2.11BSD-kernel mini-UNIX.\r\n");
     ino_seed_file("/passwd","root::0:0:Operator:/:/bin/sh\r\n");
 }
 static void banner(void){
     scr_clear(); cons_out('\r'); cons_out('\n');
     cons_str("2.11BSD-kernel mini-UNIX #1: Fri Dec 26 03:14:07 PST 2026\r\n");
-    cons_str("complete minimal Unix: fork/exec/wait, hierarchical FS, /dev/tty\r\n\r\n");
+    cons_str("complete minimal Unix: fork/exec/wait, hierarchical FS, perms+links, /dev/tty\r\n\r\n");
 }
 static void shell_readline(char*buf,int cap){ char c; int n=0; for(;;){ int r=k_read(0,&c,1); if(r<=0){ buf[n]=0; return; } if(c=='\r'||c=='\n'){ buf[n]=0; return; } if(n<cap-1) buf[n++]=(char)c; } }
 
@@ -778,6 +978,7 @@ int main(void){
 
     nextpid=0; fgpid=-1;
     pt[0].used=1; pt[0].state=ST_RUN; pt[0].pid=(short)++nextpid; pt[0].blk=BK_NONE; pt[0].cwd=0;
+    pt[0].ppid=0; pt[0].uid=0; pt[0].euid=0; pt[0].gid=0; pt[0].egid=0; pt[0].umask=022;
     { int k; for(k=0;k<3;k++) pt[0].sigact[k]=SIG_DFL; }
     scopy(pt[0].name,"sh",10);
     for(i=0;i<NOFILE;i++) pt[0].fd[i]=-1;
