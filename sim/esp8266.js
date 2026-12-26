@@ -4,6 +4,7 @@
 (function (root) {
 "use strict";
 var Xtensa = (typeof require !== "undefined") ? require("./xtensa.js").Xtensa : root.Xtensa;
+var SDCard = (typeof require !== "undefined") ? require("./sdcard.js").SDCard : root.SDCard;
 
 var DRAM_BASE = 0x3FFE8000, DRAM_SIZE = 0x18000;      // 96 KiB
 var IRAM_BASE = 0x40100000, IRAM_SIZE = 0x10000;      // 64 KiB
@@ -52,6 +53,10 @@ function System(opts) {
 
   /* interrupt lines (unused for now; firmware polls) */
   this.irq = 0;
+
+  /* SD card on the shared GPIO bus (GPIO16 selects VGA vs SD) */
+  this.sd = new SDCard();
+  this._sdSyncBus();
 }
 
 /* ---------------- memory bus ---------------- */
@@ -97,17 +102,42 @@ System.prototype.wr32 = function (a, v) {
   this.wr8(a + 2, (v >> 16) & 0xFF); this.wr8(a + 3, (v >> 24) & 0xFF);
 };
 /* streamlined GPIO output update: sync-edge detection + pixel emission */
+System.prototype._busSel = function () {
+  return (this.gpio_out & this.gpio_en & (1 << 16)) !== 0;
+};
+System.prototype._vgaOut = function () {
+  var out = this.gpio_out, en = this.gpio_en;
+  var rgb = (out & en) & 0xE000;
+  if (this._busSel()) rgb = 0;
+  return ((out & ~0xE000) | rgb) >>> 0;
+};
+System.prototype._vgaColor = function (out, en) {
+  var sel = (out & en & (1 << 16)) !== 0;
+  var rgb = sel ? 0 : ((out & en) & 0xE000);
+  return ((rgb >> 13) & 1) | (((rgb >> 14) & 1) << 1) | (((rgb >> 15) & 1) << 2);
+};
+System.prototype._sdSyncBus = function () {
+  var sel = this._busSel(), host = this.gpio_out & this.gpio_en;
+  var cs = sel ? ((host >>> 15) & 1) : 1;
+  var sck = sel ? ((host >>> 14) & 1) : 0;
+  var mosi = sel ? ((host >>> 13) & 1) : 1;
+  var contention = sel && ((this.gpio_en >>> 12) & 1);
+  this.sd.setPins(sel ? 1 : 0, cs, sck, mosi, contention ? 1 : 0);
+  var miso = sel ? this.sd.doLine() : 0;
+  this.gpio_in_ext = ((this.gpio_in_ext & 0x5) | (miso << 12)) >>> 0;
+};
 System.prototype._gpioSet = function (cur, wroteOut) {
-  var prev = this.gpio_out; this.gpio_out = cur;
+  var prev = this.gpio_out; this.gpio_out = cur >>> 0;
   if ((prev & 0x20) && !(cur & 0x20)) { this.beamX = 0; this.beamY++; }
   if ((prev & 0x10) && !(cur & 0x10)) { this.beamX = 0; this.beamY = -1; this.vsyncActive = true; this.frames++; }
   this.hsync = (cur >> 5) & 1; this.vsync = (cur >> 4) & 1;
   if (wroteOut) {
-    var idx = ((cur >> 13) & 1) | (((cur >> 14) & 1) << 1) | (((cur >> 15) & 1) << 2);
+    var idx = this._vgaColor(cur, this.gpio_en);
     if (this.beamY >= 0 && this.beamY < this.H && this.beamX < this.W)
       this.fb[this.beamY * this.W + this.beamX] = idx;
     this.beamX++; this.pixels++;
   }
+  this._sdSyncBus();
 };
 
 /* ---------------- IO: GPIO / TIMER / UART ---------------- */
@@ -170,10 +200,11 @@ System.prototype._gpioReg = function (off, v) {
   this.hsync = (cur >> 5) & 1; this.vsync = (cur >> 4) & 1;
   /* a write to GPIO_OUT represents one emitted pixel (sync uses W1TS/W1TC) */
   if (wroteOut) this._vgaPixel(cur);
+  this._sdSyncBus();
 };
 
 System.prototype._vgaPixel = function (cur) {
-  var idx = ((cur >> 13) & 1) | (((cur >> 14) & 1) << 1) | (((cur >> 15) & 1) << 2);
+  var idx = this._vgaColor(cur, this.gpio_en);
   if (this.beamY >= 0 && this.beamY < this.H && this.beamX < this.W)
     this.fb[this.beamY * this.W + this.beamX] = idx;
   this.beamX++; this.pixels++;
@@ -285,6 +316,19 @@ System.prototype.uartInfo = function () {
   return { enabled: u.enabled, baud: u.baud, txLine: u.etx.line, rxLine: u.ttx.line, tx: u.etx.done, rx: u.erx.done };
 };
 
+/* ---------------- SD card host API (same shape as wasm-esp.js) ----------- */
+System.prototype.sdInfo = function () { return this.sd.info(); };
+System.prototype.sdLogs = function (limit) { return this.sd.getLogs(limit); };
+System.prototype.sdSize = function () { return this.sd.size; };
+System.prototype.sdSetPresent = function (on) {
+  this.sd.setPresent(on);
+  this._sdSyncBus();
+};
+System.prototype.sdFormat = function () { this.sd.format(); this._sdSyncBus(); };
+System.prototype.sdPowerCycle = function () { this.sd.powerCycle(); this._sdSyncBus(); };
+System.prototype.sdLoadImage = function (bytes) { this.sd.loadImage(bytes); this._sdSyncBus(); return true; };
+System.prototype.sdExportImage = function () { return this.sd.exportImage(); };
+
 /* ---------------- PS/2 keyboard device (drives CLK=GPIO0, DATA=GPIO2) ------
  * Bytes are queued and transmitted one Set-2 frame at a time (start 0, 8 data
  * LSB-first, odd parity, stop 1) with an idle-high gap between frames. */
@@ -325,8 +369,8 @@ System.prototype._ps2Tick = function () {
 };
 System.prototype._setPs2Input = function () {
   var p = this.ps2, v = (p.clk ? 1 : 0) | (p.data ? (1 << 2) : 0);
-  if (v !== this.gpio_in_ext) {
-    this.gpio_in_ext = v;
+  if (v !== (this.gpio_in_ext & 0x5)) {
+    this.gpio_in_ext = ((this.gpio_in_ext & ~0x5) | v) >>> 0;
     if (this.onPs2Line) this.onPs2Line(p.clk, p.data);
   }
 };
@@ -341,6 +385,8 @@ System.prototype.reset = function () {
   this._uartReset();
   this.ps2.queue = []; this.ps2.bits = []; this.ps2.bitIdx = -1; this.ps2.tick = 0; this.ps2.gap = 0;
   this.ps2.clk = 1; this.ps2.data = 1;
+  this.sd.powerCycle();
+  this._sdSyncBus();
   this.cpu.reset(this.resetPc);
   this.booted = false;
 };
